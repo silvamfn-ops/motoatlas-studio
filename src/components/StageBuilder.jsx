@@ -156,11 +156,9 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const wpItemRefs = useRef({});
   const skipFitBoundsOnceRef = useRef(false);
 
-  // Categorias de pontos dinamicas (com possibilidade de adicionar/apagar e persistencia local)
   const [waypointCategories, setWaypointCategories] = useState(() => loadWaypointCategories());
   const waypointCategoriesRef = useRef(waypointCategories);
 
-  // Estado de expansao da barra de marcadores no topo do mapa
   const [isMarkerBarExpanded, setIsMarkerBarExpanded] = useState(false);
   const [showCategoryManager, setShowCategoryManager] = useState(false);
   const [newCatForm, setNewCatForm] = useState({
@@ -176,12 +174,16 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const activeToolRef = useRef(activeTool);
   const [routeCoords, setRouteCoords] = useState([]);
   const routeCoordsRef = useRef([]);
+  const [originalRouteCoords, setOriginalRouteCoords] = useState([]);
   const [waypoints, setWaypoints] = useState([]);
   const [selectedWaypointId, setSelectedWaypointId] = useState(null);
   const selectedWaypointIdRef = useRef(null);
 
   const [mapClickTarget, setMapClickTarget] = useState('moto');
   const mapClickTargetRef = useRef('moto');
+
+  const [recalculatingRoute, setRecalculatingRoute] = useState(false);
+  const [autoRecalcOnToggle, setAutoRecalcOnToggle] = useState(true);
 
   const [tripPois, setTripPois] = useState([]);
   const [savedStages, setSavedStages] = useState([]);
@@ -304,6 +306,159 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     setActiveTool('moto_parking');
   }
 
+  async function geocodePlaceName(placeName) {
+    if (!placeName || !placeName.trim()) return null;
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+        placeName.trim()
+      )}`;
+      const res = await fetch(url, {
+        headers: { 'Accept-Language': 'pt-PT,pt,es,en' },
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) {
+        return [parseFloat(data[0].lat), parseFloat(data[0].lon)];
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  // Recalcula o percurso por estrada (OSRM) passando pelos pontos marcados com is_via_point = true
+  async function recalculateRoadWithViaPoints(currentWaypointsList = waypoints) {
+    const viaWps = [...currentWaypointsList]
+      .filter((w) => Boolean(w.is_via_point))
+      .sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
+
+    let startPt = null;
+    let endPt = null;
+
+    const baseLine = originalRouteCoords.length >= 2 ? originalRouteCoords : routeCoords;
+    if (baseLine.length >= 2) {
+      startPt = baseLine[0];
+      endPt = baseLine[baseLine.length - 1];
+    } else {
+      setRecalculatingRoute(true);
+      setStatusMsg({ type: 'info', text: 'A localizar partida e chegada para calcular percurso...' });
+      startPt = await geocodePlaceName(form.origin_name);
+      endPt = await geocodePlaceName(form.destination_name);
+    }
+
+    if (!startPt || !endPt) {
+      setRecalculatingRoute(false);
+      setStatusMsg({
+        type: 'error',
+        text: 'Importa um GPX/KMZ ou preenche Partida e Chegada válidas antes de recalcular o traçado.',
+      });
+      return;
+    }
+
+    const orderedPoints = [
+      startPt,
+      ...viaWps.map((w) => [w.latitude, w.longitude]),
+      endPt,
+    ];
+
+    const coordString = orderedPoints
+      .map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)}`)
+      .join(';');
+
+    setRecalculatingRoute(true);
+    setStatusMsg(null);
+
+    try {
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordString}?overview=full&geometries=geojson`;
+      const response = await fetch(osrmUrl);
+      if (!response.ok) {
+        throw new Error(`Servidor de rotas respondeu com erro (${response.status})`);
+      }
+      const data = await response.json();
+      if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) {
+        throw new Error('Não foi possível encontrar estrada entre os pontos selecionados.');
+      }
+
+      const bestRoute = data.routes[0];
+      const rawCoords = bestRoute.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+      const step = Math.max(1, Math.floor(rawCoords.length / 550));
+      const simplified = rawCoords.filter((_, i) => i % step === 0 || i === rawCoords.length - 1);
+
+      const newKm = Math.round((bestRoute.distance / 1000) * 10) / 10;
+      const newMinutes = Math.round(bestRoute.duration / 60);
+
+      skipFitBoundsOnceRef.current = true;
+      setRouteCoords(simplified);
+      setForm((prev) => ({
+        ...prev,
+        estimated_distance_km: newKm,
+        estimated_duration_minutes: newMinutes,
+      }));
+
+      // Atualiza os km desde o inicio para todos os pontos com base no novo tracado
+      setWaypoints((prev) =>
+        prev
+          .map((w) => ({
+            ...w,
+            km_from_start: computeKmFromStart(simplified, w.latitude, w.longitude),
+          }))
+          .sort((a, b) => a.km_from_start - b.km_from_start)
+      );
+
+      setStatusMsg({
+        type: 'success',
+        text:
+          viaWps.length > 0
+            ? `Traçado recalculado passando por ${viaWps.length} ponto(s) obrigatório(s): ${newKm} km (${Math.floor(
+                newMinutes / 60
+              )}h ${newMinutes % 60}m).`
+            : `Traçado direto recalculado (sem desvios): ${newKm} km (${Math.floor(newMinutes / 60)}h ${
+                newMinutes % 60
+              }m).`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        type: 'error',
+        text: `Erro ao recalcular estrada: ${err.message}`,
+      });
+    } finally {
+      setRecalculatingRoute(false);
+    }
+  }
+
+  function handleRestoreOriginalRoute() {
+    if (originalRouteCoords.length === 0) return;
+    let totalKm = 0;
+    for (let i = 1; i < originalRouteCoords.length; i++) {
+      totalKm += haversineKm(originalRouteCoords[i - 1], originalRouteCoords[i]);
+    }
+    const roundedKm = Math.round(totalKm * 10) / 10;
+    skipFitBoundsOnceRef.current = true;
+    setRouteCoords(originalRouteCoords);
+    setForm((prev) => ({
+      ...prev,
+      estimated_distance_km: roundedKm,
+      estimated_duration_minutes: Math.round((roundedKm / 68) * 60),
+    }));
+    setWaypoints((prev) =>
+      prev
+        .map((w) => ({
+          ...w,
+          is_via_point: false,
+          km_from_start: computeKmFromStart(originalRouteCoords, w.latitude, w.longitude),
+        }))
+        .sort((a, b) => a.km_from_start - b.km_from_start)
+    );
+    setStatusMsg({ type: 'success', text: 'Traçado original GPX/KMZ restaurado.' });
+  }
+
+  function handleToggleViaPoint(wpId, nextVal) {
+    skipFitBoundsOnceRef.current = true;
+    const updatedList = waypoints.map((w) => (w.id === wpId ? { ...w, is_via_point: nextVal } : w));
+    setWaypoints(updatedList);
+    if (autoRecalcOnToggle && (routeCoords.length >= 2 || (form.origin_name && form.destination_name))) {
+      recalculateRoadWithViaPoints(updatedList);
+    }
+  }
+
   async function loadTripPois() {
     const { data } = await supabase
       .from('pois')
@@ -367,20 +522,25 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
     skipFitBoundsOnceRef.current = true;
     setSelectedWaypointId(wpId);
-    setWaypoints((prev) =>
-      prev
-        .map((w) =>
-          w.id === wpId
-            ? {
-                ...w,
-                latitude: newLatLng.lat,
-                longitude: newLatLng.lng,
-                km_from_start: updatedKm,
-              }
-            : w
-        )
-        .sort((a, b) => a.km_from_start - b.km_from_start)
-    );
+    const updatedList = waypoints
+      .map((w) =>
+        w.id === wpId
+          ? {
+              ...w,
+              latitude: newLatLng.lat,
+              longitude: newLatLng.lng,
+              km_from_start: updatedKm,
+            }
+          : w
+      )
+      .sort((a, b) => a.km_from_start - b.km_from_start);
+
+    setWaypoints(updatedList);
+
+    const draggedWp = updatedList.find((w) => w.id === wpId);
+    if (draggedWp?.is_via_point && autoRecalcOnToggle) {
+      recalculateRoadWithViaPoints(updatedList);
+    }
 
     setTimeout(() => {
       const rowEl = wpItemRefs.current[wpId];
@@ -536,6 +696,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
             km_from_start: kmFromStart,
             arrival_time: tool === 'moto_parking' ? '12:00' : '',
             departure_time: tool === 'moto_parking' ? '15:00' : '',
+            is_via_point: false,
             sub_itinerary: [],
             notes: '',
           },
@@ -630,6 +791,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     waypoints.forEach((wp) => {
       const cfg = getCategoryMeta(wp.waypoint_type);
       const isSelected = wp.id === selectedWaypointId;
+      const isVia = Boolean(wp.is_via_point);
       const size = isSelected ? 34 : 28;
       const anchor = size / 2;
       const walkStops = Array.isArray(wp.sub_itinerary) ? wp.sub_itinerary : [];
@@ -640,10 +802,17 @@ export default function StageBuilder({ tripId, onDataChanged }) {
           : '';
       const walkCountLabel =
         walkStops.length > 0 ? `<br>🚶 ${walkStops.length} paragem(ns) a pé` : '';
+      const viaBadgePopup = isVia
+        ? `<br><span style="color:#2563eb;font-weight:700">🛣️ Passagem obrigatória na rota</span>`
+        : `<br><span style="opacity:0.75">📌 Apenas marcador (sem desvio)</span>`;
+
+      const viaCornerDot = isVia
+        ? `<span style="position:absolute;top:-4px;right:-4px;width:12px;height:12px;border-radius:999px;background:#2563eb;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,0.5)" title="Incluído no recálculo do traçado"></span>`
+        : '';
 
       const icon = L.divIcon({
         className: '',
-        html: `<div class="${isSelected ? 'wp-pin-selected' : ''}" style="background:${cfg.color};width:${size}px;height:${size}px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 16 : 14}px;border:2px solid #FFFFFF;box-shadow:0 2px 6px rgba(0,0,0,0.45);cursor:grab;">${cfg.icon}</div>`,
+        html: `<div class="${isSelected ? 'wp-pin-selected' : ''}" style="position:relative;background:${cfg.color};width:${size}px;height:${size}px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 16 : 14}px;border:2px solid #FFFFFF;box-shadow:0 2px 6px rgba(0,0,0,0.45);cursor:grab;">${cfg.icon}${viaCornerDot}</div>`,
         iconSize: [size, size],
         iconAnchor: [anchor, anchor],
       });
@@ -652,9 +821,9 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         icon,
         draggable: true,
         autoPan: true,
-        zIndexOffset: isSelected ? 1000 : 0,
+        zIndexOffset: isSelected ? 1000 : isVia ? 500 : 0,
       })
-        .bindPopup(`<b>${wp.name}</b><br><span style="font-size:11px;opacity:0.8">${cfg.label}</span><br>km ${wp.km_from_start}${timeRangeLabel}${walkCountLabel}`)
+        .bindPopup(`<b>${wp.name}</b><br><span style="font-size:11px;opacity:0.8">${cfg.label}</span><br>km ${wp.km_from_start}${viaBadgePopup}${timeRangeLabel}${walkCountLabel}`)
         .on('click', (e) => {
           L.DomEvent.stopPropagation(e);
           skipFitBoundsOnceRef.current = true;
@@ -748,6 +917,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     setSelectedWaypointId(null);
     setMapViewMode('single');
     setRouteCoords(simplified);
+    setOriginalRouteCoords(simplified);
     setForm((prev) => ({
       ...prev,
       title: prev.title || cleanTitle,
@@ -782,6 +952,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
           km_from_start: kmFromStart,
           arrival_time: '',
           departure_time: '',
+          is_via_point: false,
           sub_itinerary: [],
           notes: pin.notes,
         };
@@ -856,7 +1027,9 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         traffic_zbe_alerts: stage.traffic_zbe_alerts || '',
       });
 
-      setRouteCoords(Array.isArray(stage.route_geometry) ? stage.route_geometry : []);
+      const loadedGeom = Array.isArray(stage.route_geometry) ? stage.route_geometry : [];
+      setRouteCoords(loadedGeom);
+      setOriginalRouteCoords(loadedGeom);
       setWaypoints(
         (wpsData || []).map((w) => ({
           id: w.id || crypto.randomUUID(),
@@ -867,6 +1040,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
           km_from_start: w.km_from_start,
           arrival_time: w.arrival_time || '',
           departure_time: w.departure_time || '',
+          is_via_point: Boolean(w.is_via_point),
           sub_itinerary: Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [],
           notes: w.notes || '',
         }))
@@ -885,6 +1059,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     setSelectedWaypointId(null);
     setMapClickTarget('moto');
     setRouteCoords([]);
+    setOriginalRouteCoords([]);
     setWaypoints([]);
     setStatusMsg(null);
     setForm({
@@ -963,6 +1138,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
           km_from_start: w.km_from_start,
           arrival_time: w.arrival_time || null,
           departure_time: w.departure_time || null,
+          is_via_point: Boolean(w.is_via_point),
           sub_itinerary: Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [],
           notes: w.notes || null,
         }));
@@ -973,10 +1149,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
             wpErr.message &&
             (wpErr.message.includes('sub_itinerary') ||
               wpErr.message.includes('arrival_time') ||
+              wpErr.message.includes('is_via_point') ||
               wpErr.message.includes('waypoint_type_check'))
           ) {
             throw new Error(
-              'Executa o ficheiro "supabase-migration-v8.7.0.sql" no SQL Editor do Supabase para atualizar as colunas e categorias de pontos.'
+              'Executa o ficheiro "supabase-migration-v8.8.0.sql" no SQL Editor do Supabase para atualizar as colunas (is_via_point) e categorias.'
             );
           }
           throw wpErr;
@@ -988,6 +1165,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       setSelectedWaypointId(null);
       setMapClickTarget('moto');
       setRouteCoords([]);
+      setOriginalRouteCoords([]);
       setWaypoints([]);
 
       const { data: refreshed } = await supabase
@@ -1042,6 +1220,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const selectedWaypoint = waypoints.find((w) => w.id === selectedWaypointId) || null;
   const activeToolMeta = getCategoryMeta(activeTool);
   const categoryEntries = Object.entries(waypointCategories);
+  const viaPointsCount = waypoints.filter((w) => Boolean(w.is_via_point)).length;
 
   return (
     <div className="space-y-5">
@@ -1129,10 +1308,12 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                   style={
                     statusMsg.type === 'success'
                       ? { background: 'rgba(16,185,129,0.12)', borderColor: 'var(--good)', color: 'var(--good)' }
+                      : statusMsg.type === 'info'
+                      ? { background: 'rgba(107,165,216,0.12)', borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
                       : { background: 'rgba(239,68,68,0.12)', borderColor: 'var(--red)', color: 'var(--red)' }
                   }
                 >
-                  {statusMsg.type === 'success' ? '✅ ' : '⚠️ '}
+                  {statusMsg.type === 'success' ? '✅ ' : statusMsg.type === 'info' ? '⏳ ' : '⚠️ '}
                   {statusMsg.text}
                 </div>
               )}
@@ -1226,25 +1407,71 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 />
               </div>
 
-              {/* Lista de Pontos da Etapa */}
+              {/* Lista de Pontos da Etapa com Seletor de Categoria + Toggle Passar pela Rota */}
               {waypoints.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted)' }}>
-                    <span className="font-semibold">Paragens &amp; Pontos ({waypoints.length}) — altera ícone direto na linha</span>
-                    {selectedWaypointId && (
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--muted)' }}>
+                    <span className="font-semibold">
+                      Paragens &amp; Pontos ({waypoints.length}) ·{' '}
+                      <span style={{ color: viaPointsCount > 0 ? 'var(--accent-bright)' : 'var(--muted)' }}>
+                        🛣️ {viaPointsCount} na rota
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {selectedWaypointId && (
+                        <button
+                          type="button"
+                          onClick={handleFitEntireStage}
+                          className="font-semibold underline"
+                          style={{ color: 'var(--accent-bright)' }}
+                        >
+                          Ver rota toda
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Barra de controlo rapido do recalculo de estrada */}
+                  <div
+                    className="px-2.5 py-1.5 rounded-xl border flex flex-wrap items-center justify-between gap-1.5 text-[11px]"
+                    style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+                  >
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoRecalcOnToggle}
+                        onChange={(e) => setAutoRecalcOnToggle(e.target.checked)}
+                      />
+                      <span>Recalcular estrada ao marcar 🛣️</span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      {originalRouteCoords.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleRestoreOriginalRoute}
+                          className="df-input px-2 py-0.5 text-[10.5px] font-semibold"
+                          title="Repor traçado original importado do GPX/KMZ"
+                        >
+                          ↺ GPX Original
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={handleFitEntireStage}
-                        className="font-semibold underline"
-                        style={{ color: 'var(--accent-bright)' }}
+                        disabled={recalculatingRoute}
+                        onClick={() => recalculateRoadWithViaPoints(waypoints)}
+                        className="px-2 py-0.5 rounded-lg text-[10.5px] font-semibold text-white disabled:opacity-50"
+                        style={{ background: 'var(--accent)' }}
+                        title="Recalcular estrada passando apenas pelos pontos com 🛣️ ativo"
                       >
-                        Ver rota toda
+                        {recalculatingRoute ? '⏳...' : '🛣️ Recalcular agora'}
                       </button>
-                    )}
+                    </div>
                   </div>
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+
+                  <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
                     {waypoints.map((w) => {
                       const isSelected = w.id === selectedWaypointId;
+                      const isVia = Boolean(w.is_via_point);
                       const walkCount = Array.isArray(w.sub_itinerary) ? w.sub_itinerary.length : 0;
                       const wpCfg = getCategoryMeta(w.waypoint_type);
                       return (
@@ -1266,6 +1493,38 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               : undefined
                           }
                         >
+                          {/* Botao Toggle: Passa na rota (🛣️) vs Apenas marcador (📌) */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleViaPoint(w.id, !isVia);
+                            }}
+                            title={
+                              isVia
+                                ? 'Incluído no recálculo da estrada (clica para manter apenas como marcador)'
+                                : 'Apenas marcador (clica para obrigar o traçado da estrada a passar aqui)'
+                            }
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-xs shrink-0 border transition"
+                            style={
+                              isVia
+                                ? {
+                                    background: '#2563eb',
+                                    borderColor: '#60a5fa',
+                                    color: '#ffffff',
+                                    boxShadow: '0 1px 4px rgba(37, 99, 235, 0.45)',
+                                  }
+                                : {
+                                    background: 'var(--surface)',
+                                    borderColor: 'var(--line)',
+                                    color: 'var(--muted)',
+                                    opacity: 0.72,
+                                  }
+                            }
+                          >
+                            {isVia ? '🛣️' : '📌'}
+                          </button>
+
                           <select
                             aria-label="Categoria e ícone do ponto"
                             title={`Categoria: ${wpCfg.label}`}
@@ -1300,8 +1559,13 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               onChange={(e) => updateWaypointField(w.id, { name: e.target.value })}
                               className="bg-transparent border-b border-transparent focus:border-current w-full outline-none font-medium"
                             />
-                            {(w.arrival_time || w.departure_time || walkCount > 0) && (
-                              <div className="text-[10.5px] flex items-center gap-2 mt-0.5" style={{ color: 'var(--good)' }}>
+                            {(w.arrival_time || w.departure_time || walkCount > 0 || isVia) && (
+                              <div className="text-[10.5px] flex flex-wrap items-center gap-1.5 mt-0.5" style={{ color: 'var(--good)' }}>
+                                {isVia && (
+                                  <span style={{ color: 'var(--accent-bright)' }} className="font-semibold">
+                                    Na rota
+                                  </span>
+                                )}
                                 {(w.arrival_time || w.departure_time) && (
                                   <span>
                                     🕒 {w.arrival_time || '--:--'} → {w.departure_time || '--:--'}
@@ -1320,7 +1584,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               e.stopPropagation();
                               if (selectedWaypointId === w.id) setSelectedWaypointId(null);
                               skipFitBoundsOnceRef.current = true;
-                              setWaypoints(waypoints.filter((x) => x.id !== w.id));
+                              const nextList = waypoints.filter((x) => x.id !== w.id);
+                              setWaypoints(nextList);
+                              if (w.is_via_point && autoRecalcOnToggle) {
+                                recalculateRoadWithViaPoints(nextList);
+                              }
                             }}
                             style={{ color: 'var(--red)' }}
                             className="px-1 font-bold"
@@ -1363,6 +1631,35 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                       ))}
                     </select>
                   </div>
+
+                  {/* Opcao explicita de comportamento no tracado */}
+                  <label
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg border text-xs cursor-pointer"
+                    style={{
+                      background: selectedWaypoint.is_via_point ? 'rgba(37, 99, 235, 0.14)' : 'var(--surface)',
+                      borderColor: selectedWaypoint.is_via_point ? '#3b82f6' : 'var(--line)',
+                    }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedWaypoint.is_via_point)}
+                        onChange={(e) => handleToggleViaPoint(selectedWaypoint.id, e.target.checked)}
+                      />
+                      <div>
+                        <div className="font-semibold">
+                          {selectedWaypoint.is_via_point
+                            ? '🛣️ Incluir no recálculo do traçado da estrada'
+                            : '📌 Manter apenas como marcador no mapa'}
+                        </div>
+                        <div className="text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                          {selectedWaypoint.is_via_point
+                            ? 'A estrada e os km da etapa desviam para passar neste ponto.'
+                            : 'Não altera a estrada nem a distância da etapa.'}
+                        </div>
+                      </div>
+                    </div>
+                  </label>
 
                   <div className="grid grid-cols-3 gap-2 items-end">
                     <div>
@@ -1560,14 +1857,12 @@ export default function StageBuilder({ tripId, onDataChanged }) {
               >
                 {mapViewMode === 'single' ? (
                   <>
-                    {/* Linha Compacta Sempre Visivel (economiza espaco vertical) */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-xs font-semibold pl-1 shrink-0" style={{ color: 'var(--muted)' }}>
                           📍 Marcar:
                         </span>
 
-                        {/* Dropdown rapido da ferramenta ativa quando recolhido */}
                         <select
                           aria-label="Selecionar tipo de ponto a marcar no mapa"
                           value={activeTool}
@@ -1616,7 +1911,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                       </div>
                     </div>
 
-                    {/* Area Expansivel com Grelha de Categorias + Gerir/Adicionar/Apagar */}
                     {isMarkerBarExpanded && (
                       <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--line)' }}>
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1678,7 +1972,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                           </button>
                         </div>
 
-                        {/* Painel para Adicionar Nova Categoria ou Apagar Existentes */}
                         {showCategoryManager && (
                           <div
                             className="p-3 rounded-xl border space-y-2.5"
@@ -1722,7 +2015,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                                 </button>
                               </div>
 
-                              {/* Escolher Icone/Emoji */}
                               <div className="flex flex-wrap items-center gap-1">
                                 <span className="text-[10.5px] font-semibold mr-1" style={{ color: 'var(--muted)' }}>
                                   Ícone:
@@ -1746,7 +2038,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                                 ))}
                               </div>
 
-                              {/* Escolher Cor do Alfinete */}
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[10.5px] font-semibold mr-1" style={{ color: 'var(--muted)' }}>
                                   Cor do alfinete:
