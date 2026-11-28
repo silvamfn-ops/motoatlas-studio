@@ -69,7 +69,7 @@ html, body {
   border: 1px solid var(--line);
   color: var(--text);
   border-radius: 10px;
-  transition: border-color 0.15s ease, background-color 0.2s ease;
+  transition: border-color 0.15s ease, background-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .df-input:focus {
@@ -105,4 +105,20 @@ html, body {
   font-weight: 800;
   white-space: nowrap;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+@keyframes wpPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(107, 165, 216, 0.85), 0 3px 10px rgba(0, 0, 0, 0.55);
+  }
+  50% {
+    transform: scale(1.16);
+    box-shadow: 0 0 0 8px rgba(107, 165, 216, 0), 0 4px 14px rgba(0, 0, 0, 0.65);
+  }
+}
+
+.wp-pin-selected {
+  animation: wpPulse 1.6s infinite ease-in-out;
+  border: 3px solid #facc15 !important;
 }

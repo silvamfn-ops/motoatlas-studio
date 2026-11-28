@@ -11,7 +11,7 @@ import StageBuilder from './components/StageBuilder';
 import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 
-const APP_VERSION = '8.2.0';
+const APP_VERSION = '8.5.0';
 
 applyMagicLinkIfPresent();
 
@@ -284,7 +284,6 @@ export default function App() {
 
     setDeletingTrip(true);
     try {
-      // Remove ficheiros fisicos do bucket Storage se existirem
       const { data: docs } = await supabase
         .from('vault_documents')
         .select('storage_path')
@@ -295,7 +294,6 @@ export default function App() {
         await supabase.storage.from('mototour-vault').remove(pathsToRemove);
       }
 
-      // Apaga registos dependentes caso alguma FK nao tenha ON DELETE CASCADE
       const { data: stageRows } = await supabase.from('stages').select('id').eq('trip_id', current.id);
       const stageIds = (stageRows || []).map((s) => s.id);
       if (stageIds.length > 0) {
@@ -487,7 +485,7 @@ export default function App() {
   }
 
   const navItems = [
-    { id: 'resumo', icon: '🗺️', label: 'Etapas & Mapa', hint: 'Traçado GPX/KMZ e visão global' },
+    { id: 'resumo', icon: '🗺️', label: 'Etapas & Mapa', hint: 'Traçado GPX/KMZ, paragens e roteiros a pé' },
     { id: 'cultural', icon: '🏛️', label: 'Fichas IA', hint: 'Monumentos e pontos de interesse' },
     { id: 'vault', icon: '🎟️', label: 'Cofre & Hotéis', hint: 'Bilhetes, QR e alojamentos' },
     { id: 'dados', icon: '⚙️', label: 'Dados & Sync', hint: 'Tema, disposição e sincronização' },
