@@ -90,7 +90,6 @@ html, body {
   color: var(--muted);
 }
 
-/* Tiles OpenStreetMap sempre luminosos e nitidos mesmo em tema escuro */
 .leaflet-tile-pane {
   filter: none !important;
 }

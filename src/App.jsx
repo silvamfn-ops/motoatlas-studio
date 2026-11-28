@@ -11,7 +11,7 @@ import StageBuilder from './components/StageBuilder';
 import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 
-const APP_VERSION = '8.5.0';
+const APP_VERSION = '8.6.0';
 
 applyMagicLinkIfPresent();
 
@@ -48,7 +48,6 @@ export default function App() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
 
-  // Preferencias locais do PC
   const [themeMode, setThemeMode] = useState(() => localStorage.getItem('ma_theme_mode') || 'dark');
   const [navOrientation, setNavOrientation] = useState(() => localStorage.getItem('ma_nav_orientation') || 'horizontal');
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
@@ -332,7 +331,6 @@ export default function App() {
   const totalHours = Math.floor(tripStats.totalMinutes / 60);
   const remMins = tripStats.totalMinutes % 60;
 
-  // Ecra 1: Configuracao inicial API Supabase
   if (!supabase) {
     return (
       <div className="min-h-screen flex items-center justify-center p-5">
@@ -409,7 +407,6 @@ export default function App() {
     );
   }
 
-  // Ecra 2: Login Supabase
   if (!session) {
     return (
       <div className="min-h-screen flex items-center justify-center p-5">
@@ -495,7 +492,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Cabecalho Superior */}
       <header
         className="sticky top-0 z-30 backdrop-blur border-b"
         style={{ background: 'var(--header-bg)', borderColor: 'var(--line)' }}
@@ -513,7 +509,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Barra de Separadores na Horizontal (quando selecionada) */}
           {!isVerticalNav && (
             <nav
               aria-label="Navegação principal"
@@ -544,7 +539,6 @@ export default function App() {
             </nav>
           )}
 
-          {/* Controlos Rapidos do Cabecalho */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -598,7 +592,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* Corpo da Aplicacao (suporta Sidebar Vertical ou Layout Horizontal) */}
       <div className="flex flex-1 min-h-0">
         {isVerticalNav && (
           <aside
@@ -658,7 +651,6 @@ export default function App() {
         )}
 
         <main className={`${isFullscreen || isVerticalNav ? 'max-w-full px-6' : 'max-w-7xl px-6'} w-full mx-auto py-5 space-y-5 flex-1 min-w-0`}>
-          {/* Barra de Controlo da Viagem */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
@@ -730,7 +722,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Cartoes KPI de Resumo */}
           {selectedTripId && (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="df-card p-4">
@@ -795,7 +786,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Separadores de Conteudo */}
           {activeTab === 'dados' ? (
             <div className="space-y-4">
               <div className="df-card p-5 space-y-4">

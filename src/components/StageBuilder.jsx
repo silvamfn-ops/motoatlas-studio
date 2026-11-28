@@ -4,12 +4,16 @@ import JSZip from 'jszip';
 import { getSupabaseClient } from '../lib/supabase';
 
 const WAYPOINT_CONFIG = {
-  moto_parking: { label: 'Estacionamento / Visita a Pé', color: '#059669', icon: '🅿️' },
-  fuel: { label: 'Combustível', color: '#2B5B84', icon: '⛽' },
-  coffee_stop: { label: 'Paragem / Café', color: '#0d9488', icon: '☕' },
-  viewpoint: { label: 'Miradouro', color: '#4f46e5', icon: '📷' },
-  zbe_warning: { label: 'Alerta ZBE', color: '#dc2626', icon: '⚠️' },
-  meeting_point: { label: 'Encontro', color: '#475569', icon: '📍' },
+  moto_parking: { label: 'Estacionamento / Visita a Pé', shortLabel: 'Estac. / A Pé', color: '#059669', icon: '🅿️' },
+  fuel: { label: 'Combustível', shortLabel: 'Combustível', color: '#2B5B84', icon: '⛽' },
+  restaurant: { label: 'Restaurante / Almoço', shortLabel: 'Restaurante', color: '#d97706', icon: '🍽️' },
+  coffee_stop: { label: 'Paragem / Café', shortLabel: 'Café', color: '#0d9488', icon: '☕' },
+  toll: { label: 'Portagem / Scut', shortLabel: 'Portagem', color: '#b45309', icon: '🛣️' },
+  workshop: { label: 'Oficina / Pneus', shortLabel: 'Oficina', color: '#991b1b', icon: '🔧' },
+  hotel: { label: 'Hotel / Pernoita', shortLabel: 'Hotel', color: '#6d28d9', icon: '🏨' },
+  viewpoint: { label: 'Miradouro', shortLabel: 'Miradouro', color: '#4f46e5', icon: '📷' },
+  zbe_warning: { label: 'Alerta ZBE / Radar', shortLabel: 'Alerta ZBE', color: '#dc2626', icon: '⚠️' },
+  meeting_point: { label: 'Encontro / Referência', shortLabel: 'Encontro', color: '#475569', icon: '📍' },
 };
 
 const WALK_STOP_TYPES = {
@@ -20,18 +24,17 @@ const WALK_STOP_TYPES = {
   return_moto: { label: 'Regresso às Motas', icon: '🏍️', color: '#059669' },
 };
 
-// Paleta contrastante para desenhar varias etapas simultaneamente no mapa
 const MULTI_STAGE_PALETTE = [
-  '#1E466E', // Azul NC750X
-  '#059669', // Verde Esmeralda
-  '#D97706', // Ambar
-  '#7C3AED', // Roxo
-  '#DC2626', // Vermelho
-  '#0284C7', // Azul Ciano
-  '#DB2777', // Magenta
-  '#4F46E5', // Indigo
-  '#0D9488', // Turquesa
-  '#EA580C', // Laranja
+  '#1E466E',
+  '#059669',
+  '#D97706',
+  '#7C3AED',
+  '#DC2626',
+  '#0284C7',
+  '#DB2777',
+  '#4F46E5',
+  '#0D9488',
+  '#EA580C',
 ];
 
 function haversineKm([lat1, lon1], [lat2, lon2]) {
@@ -135,7 +138,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const [selectedWaypointId, setSelectedWaypointId] = useState(null);
   const selectedWaypointIdRef = useRef(null);
 
-  // Modo de clique no mapa: 'moto' (marca ponto na etapa de mota) ou 'walk' (marca paragem pedonal dentro do hub selecionado)
   const [mapClickTarget, setMapClickTarget] = useState('moto');
   const mapClickTargetRef = useRef('moto');
 
@@ -287,7 +289,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     }
   }
 
-  // Gestao de sub-paragens pedonais dentro de um waypoint
   function addWalkStopToWaypoint(wpId, customStop = null) {
     skipFitBoundsOnceRef.current = true;
     setWaypoints((prev) =>
@@ -371,7 +372,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     layerGroup.current = L.layerGroup().addTo(map);
 
     map.on('click', (e) => {
-      // Se o modo de clique estiver em "Adicionar paragem a pe", adiciona ao hub selecionado
       if (mapClickTargetRef.current === 'walk' && selectedWaypointIdRef.current) {
         const targetWpId = selectedWaypointIdRef.current;
         skipFitBoundsOnceRef.current = true;
@@ -399,10 +399,10 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         return;
       }
 
-      // Caso contrario, cria ponto na etapa de mota
       const tool = activeToolRef.current;
       const coords = routeCoordsRef.current;
       const kmFromStart = computeKmFromStart(coords, e.latlng.lat, e.latlng.lng);
+      const cfg = WAYPOINT_CONFIG[tool] || WAYPOINT_CONFIG.meeting_point;
 
       const newId = crypto.randomUUID();
       skipFitBoundsOnceRef.current = true;
@@ -415,7 +415,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
             name:
               tool === 'moto_parking'
                 ? `Estacionamento Motas #${prev.length + 1}`
-                : `${WAYPOINT_CONFIG[tool].label} #${prev.length + 1}`,
+                : `${cfg.shortLabel} #${prev.length + 1}`,
             waypoint_type: tool,
             latitude: e.latlng.lat,
             longitude: e.latlng.lng,
@@ -438,7 +438,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     return () => ro.disconnect();
   }, [showBuilderCard]);
 
-  // Renderizacao do mapa
   useEffect(() => {
     if (!layerGroup.current || !mapInstance.current) return;
     layerGroup.current.clearLayers();
@@ -505,7 +504,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       return;
     }
 
-    // Modo 'single': etapa individual em edicao/criacao
     if (routeCoords.length > 0) {
       L.polyline(routeCoords, { color: '#C5CCD4', weight: 8, opacity: 0.8 }).addTo(layerGroup.current);
       const poly = L.polyline(routeCoords, { color: '#1E466E', weight: 5, opacity: 0.95 }).addTo(layerGroup.current);
@@ -542,7 +540,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         autoPan: true,
         zIndexOffset: isSelected ? 1000 : 0,
       })
-        .bindPopup(`<b>${wp.name}</b><br>km ${wp.km_from_start}${timeRangeLabel}${walkCountLabel}`)
+        .bindPopup(`<b>${wp.name}</b><br><span style="font-size:11px;opacity:0.8">${cfg.label}</span><br>km ${wp.km_from_start}${timeRangeLabel}${walkCountLabel}`)
         .on('click', (e) => {
           L.DomEvent.stopPropagation(e);
           skipFitBoundsOnceRef.current = true;
@@ -569,7 +567,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         marker.openPopup();
       }
 
-      // Desenhar circuito pedonal tracejado (Estacionamento -> Visitas/Almoco -> Regresso ao Estacionamento)
       const geoWalkStops = walkStops.filter(
         (s) => typeof s.latitude === 'number' && typeof s.longitude === 'number' && !isNaN(s.latitude) && !isNaN(s.longitude)
       );
@@ -578,7 +575,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         const walkLoopPoints = [
           [wp.latitude, wp.longitude],
           ...geoWalkStops.map((s) => [s.latitude, s.longitude]),
-          [wp.latitude, wp.longitude], // Fecha o circuito de volta as motas
+          [wp.latitude, wp.longitude],
         ];
 
         L.polyline(walkLoopPoints, {
@@ -652,10 +649,14 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
         const lowerName = pin.name.toLowerCase();
         let wpType = 'meeting_point';
-        if (lowerName.includes('parque') || lowerName.includes('estacion') || lowerName.includes('visita') || lowerName.includes('almo')) wpType = 'moto_parking';
-        else if (lowerName.includes('gas') || lowerName.includes('combust') || lowerName.includes('repsol') || lowerName.includes('galp') || lowerName.includes('cepsa')) wpType = 'fuel';
+        if (lowerName.includes('parque') || lowerName.includes('estacion') || lowerName.includes('visita')) wpType = 'moto_parking';
+        else if (lowerName.includes('gas') || lowerName.includes('combust') || lowerName.includes('repsol') || lowerName.includes('galp') || lowerName.includes('cepsa') || lowerName.includes('bp')) wpType = 'fuel';
+        else if (lowerName.includes('restaurante') || lowerName.includes('almo') || lowerName.includes('jantar') || lowerName.includes('tasca')) wpType = 'restaurant';
+        else if (lowerName.includes('portag') || lowerName.includes('peaje') || lowerName.includes('scut')) wpType = 'toll';
+        else if (lowerName.includes('oficina') || lowerName.includes('pneu') || lowerName.includes('honda') || lowerName.includes('mecan')) wpType = 'workshop';
+        else if (lowerName.includes('hotel') || lowerName.includes('aloj') || lowerName.includes('pousada') || lowerName.includes('hostel')) wpType = 'hotel';
         else if (lowerName.includes('zbe') || lowerName.includes('alerta') || lowerName.includes('radar')) wpType = 'zbe_warning';
-        else if (lowerName.includes('caf') || lowerName.includes('restaurante')) wpType = 'coffee_stop';
+        else if (lowerName.includes('caf') || lowerName.includes('pastelaria')) wpType = 'coffee_stop';
         else if (lowerName.includes('miradouro') || lowerName.includes('vista')) wpType = 'viewpoint';
 
         return {
@@ -854,9 +855,14 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
         const { error: wpErr } = await supabase.from('route_waypoints').insert(wpRows);
         if (wpErr) {
-          if (wpErr.message && (wpErr.message.includes('sub_itinerary') || wpErr.message.includes('arrival_time'))) {
+          if (
+            wpErr.message &&
+            (wpErr.message.includes('sub_itinerary') ||
+              wpErr.message.includes('arrival_time') ||
+              wpErr.message.includes('waypoint_type_check'))
+          ) {
             throw new Error(
-              'Falta executar o ficheiro "supabase-migration-v8.5.0.sql" no SQL Editor do Supabase para ativar horários e circuitos a pé.'
+              'Executa o ficheiro "supabase-migration-v8.6.0.sql" no SQL Editor do Supabase para atualizar as colunas e categorias de pontos.'
             );
           }
           throw wpErr;
@@ -1104,11 +1110,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 />
               </div>
 
-              {/* Lista de Pontos da Etapa */}
+              {/* Lista de Pontos da Etapa com Seletor Direto de Categoria/Icone */}
               {waypoints.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted)' }}>
-                    <span className="font-semibold">Paragens &amp; Pontos ({waypoints.length}) — clica para ampliar</span>
+                    <span className="font-semibold">Paragens &amp; Pontos ({waypoints.length}) — altera ícone direto na linha</span>
                     {selectedWaypointId && (
                       <button
                         type="button"
@@ -1120,10 +1126,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                       </button>
                     )}
                   </div>
-                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                     {waypoints.map((w) => {
                       const isSelected = w.id === selectedWaypointId;
                       const walkCount = Array.isArray(w.sub_itinerary) ? w.sub_itinerary.length : 0;
+                      const wpCfg = WAYPOINT_CONFIG[w.waypoint_type] || WAYPOINT_CONFIG.meeting_point;
                       return (
                         <div
                           key={w.id}
@@ -1131,7 +1138,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                             wpItemRefs.current[w.id] = el;
                           }}
                           onClick={() => handleSelectWaypoint(w, { zoomMap: true, scrollList: false })}
-                          className="df-input p-2 flex items-center gap-2 text-xs cursor-pointer transition"
+                          className="df-input p-2 flex items-center gap-1.5 text-xs cursor-pointer transition"
                           style={
                             isSelected
                               ? {
@@ -1143,9 +1150,26 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               : undefined
                           }
                         >
-                          <span className="text-sm shrink-0">
-                            {(WAYPOINT_CONFIG[w.waypoint_type] || WAYPOINT_CONFIG.meeting_point).icon}
-                          </span>
+                          {/* Seletor rapido direto na linha */}
+                          <select
+                            aria-label="Categoria e ícone do ponto"
+                            title={`Categoria: ${wpCfg.label}`}
+                            value={w.waypoint_type}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              e.stopPropagation();
+                              updateWaypointField(w.id, { waypoint_type: e.target.value });
+                            }}
+                            className="df-input px-1.5 py-1 text-[11px] font-semibold shrink-0 cursor-pointer"
+                            style={{ borderColor: wpCfg.color }}
+                          >
+                            {Object.entries(WAYPOINT_CONFIG).map(([k, cfg]) => (
+                              <option key={k} value={k}>
+                                {cfg.icon} {cfg.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+
                           <div className="flex-1 min-w-0">
                             <input
                               value={w.name}
@@ -1167,7 +1191,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               </div>
                             )}
                           </div>
-                          <span className="font-mono shrink-0" style={{ color: isSelected ? 'var(--accent-bright)' : 'var(--muted)' }}>
+                          <span className="font-mono shrink-0 text-[11px]" style={{ color: isSelected ? 'var(--accent-bright)' : 'var(--muted)' }}>
                             km {w.km_from_start}
                           </span>
                           <button
@@ -1191,7 +1215,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 </div>
               )}
 
-              {/* Painel Detalhado do Ponto Selecionado + Circuito Pedonal (Hub 12:00 - 15:00) */}
+              {/* Painel Detalhado do Ponto Selecionado + Circuito Pedonal */}
               {selectedWaypoint && (
                 <div
                   className="p-3.5 rounded-xl border space-y-3"
@@ -1214,7 +1238,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                     </select>
                   </div>
 
-                  {/* Janela Horaria da Paragem das Motas */}
                   <div className="grid grid-cols-3 gap-2 items-end">
                     <div>
                       <label className="block text-[10.5px] font-semibold mb-0.5" style={{ color: 'var(--muted)' }}>
@@ -1262,7 +1285,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                     </div>
                   </div>
 
-                  {/* Sub-Itinerario a Pe dentro da Localidade */}
                   <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--line)' }}>
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-[11px] font-bold">
@@ -1426,16 +1448,16 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               setMapClickTarget('moto');
                               setActiveTool(k);
                             }}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                            className={`px-2 py-1 rounded-lg text-xs font-medium transition ${
                               selected ? 'text-white font-semibold' : ''
                             }`}
                             style={
                               selected
-                                ? { background: 'var(--accent)' }
+                                ? { background: cfg.color }
                                 : { background: 'var(--surface)', color: 'var(--text)' }
                             }
                           >
-                            {cfg.icon} {cfg.label}
+                            {cfg.icon} {cfg.shortLabel}
                           </button>
                         );
                       })}
