@@ -3,18 +3,44 @@ import L from 'leaflet';
 import JSZip from 'jszip';
 import { getSupabaseClient } from '../lib/supabase';
 
-const WAYPOINT_CONFIG = {
-  moto_parking: { label: 'Estacionamento / Visita a Pé', shortLabel: 'Estac. / A Pé', color: '#059669', icon: '🅿️' },
-  fuel: { label: 'Combustível', shortLabel: 'Combustível', color: '#2B5B84', icon: '⛽' },
-  restaurant: { label: 'Restaurante / Almoço', shortLabel: 'Restaurante', color: '#d97706', icon: '🍽️' },
-  coffee_stop: { label: 'Paragem / Café', shortLabel: 'Café', color: '#0d9488', icon: '☕' },
-  toll: { label: 'Portagem / Scut', shortLabel: 'Portagem', color: '#b45309', icon: '🛣️' },
-  workshop: { label: 'Oficina / Pneus', shortLabel: 'Oficina', color: '#991b1b', icon: '🔧' },
-  hotel: { label: 'Hotel / Pernoita', shortLabel: 'Hotel', color: '#6d28d9', icon: '🏨' },
-  viewpoint: { label: 'Miradouro', shortLabel: 'Miradouro', color: '#4f46e5', icon: '📷' },
-  zbe_warning: { label: 'Alerta ZBE / Radar', shortLabel: 'Alerta ZBE', color: '#dc2626', icon: '⚠️' },
-  meeting_point: { label: 'Encontro / Referência', shortLabel: 'Encontro', color: '#475569', icon: '📍' },
+const DEFAULT_WAYPOINT_CATEGORIES = {
+  moto_parking: { label: 'Estacionamento / Visita a Pé', shortLabel: 'Estac. / A Pé', color: '#059669', icon: '🅿️', isCustom: false },
+  fuel: { label: 'Combustível', shortLabel: 'Combustível', color: '#2B5B84', icon: '⛽', isCustom: false },
+  restaurant: { label: 'Restaurante / Almoço', shortLabel: 'Restaurante', color: '#d97706', icon: '🍽️', isCustom: false },
+  coffee_stop: { label: 'Paragem / Café', shortLabel: 'Café', color: '#0d9488', icon: '☕', isCustom: false },
+  toll: { label: 'Portagem / Scut', shortLabel: 'Portagem', color: '#b45309', icon: '🛣️', isCustom: false },
+  workshop: { label: 'Oficina / Pneus', shortLabel: 'Oficina', color: '#991b1b', icon: '🔧', isCustom: false },
+  hotel: { label: 'Hotel / Pernoita', shortLabel: 'Hotel', color: '#6d28d9', icon: '🏨', isCustom: false },
+  viewpoint: { label: 'Miradouro', shortLabel: 'Miradouro', color: '#4f46e5', icon: '📷', isCustom: false },
+  zbe_warning: { label: 'Alerta ZBE / Radar', shortLabel: 'Alerta ZBE', color: '#dc2626', icon: '⚠️', isCustom: false },
+  meeting_point: { label: 'Encontro / Referência', shortLabel: 'Encontro', color: '#475569', icon: '📍', isCustom: false },
 };
+
+const QUICK_EMOJI_CHOICES = [
+  '📍', '⛽', '🅿️', '🍽️', '☕', '🏨', '📷', '⚠️', '🛣️', '🔧',
+  '🏛️', '🏰', '⛰️', '🌊', '🏖️', '🌉', '🛒', '🏥', '🚔', '📸',
+  '🏁', '🧭', '🏕️', '🍷', '🥐', '🔋', '🚦', '🛂', '⛴️', '🌲',
+];
+
+const QUICK_COLOR_CHOICES = [
+  '#2B5B84', '#059669', '#d97706', '#0d9488', '#7c3aed',
+  '#dc2626', '#4f46e5', '#db2777', '#0284c7', '#475569',
+];
+
+const STORAGE_CATEGORIES_KEY = 'ma_custom_waypoint_categories_v1';
+
+function loadWaypointCategories() {
+  try {
+    const raw = localStorage.getItem(STORAGE_CATEGORIES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  return { ...DEFAULT_WAYPOINT_CATEGORIES };
+}
 
 const WALK_STOP_TYPES = {
   monument: { label: 'Monumento / Ficha', icon: '🏛️', color: '#7c3aed' },
@@ -130,8 +156,24 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const wpItemRefs = useRef({});
   const skipFitBoundsOnceRef = useRef(false);
 
-  const [activeTool, setActiveTool] = useState('moto_parking');
-  const activeToolRef = useRef('moto_parking');
+  // Categorias de pontos dinamicas (com possibilidade de adicionar/apagar e persistencia local)
+  const [waypointCategories, setWaypointCategories] = useState(() => loadWaypointCategories());
+  const waypointCategoriesRef = useRef(waypointCategories);
+
+  // Estado de expansao da barra de marcadores no topo do mapa
+  const [isMarkerBarExpanded, setIsMarkerBarExpanded] = useState(false);
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [newCatForm, setNewCatForm] = useState({
+    label: '',
+    icon: '📍',
+    color: '#2B5B84',
+  });
+
+  const [activeTool, setActiveTool] = useState(() => {
+    const cats = loadWaypointCategories();
+    return Object.keys(cats)[0] || 'moto_parking';
+  });
+  const activeToolRef = useRef(activeTool);
   const [routeCoords, setRouteCoords] = useState([]);
   const routeCoordsRef = useRef([]);
   const [waypoints, setWaypoints] = useState([]);
@@ -164,6 +206,13 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   });
 
   useEffect(() => {
+    waypointCategoriesRef.current = waypointCategories;
+    try {
+      localStorage.setItem(STORAGE_CATEGORIES_KEY, JSON.stringify(waypointCategories));
+    } catch (e) {}
+  }, [waypointCategories]);
+
+  useEffect(() => {
     activeToolRef.current = activeTool;
   }, [activeTool]);
 
@@ -189,6 +238,71 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       loadTripPois();
     }
   }, [tripId]);
+
+  function getCategoryMeta(typeKey) {
+    const cats = waypointCategoriesRef.current;
+    return (
+      cats[typeKey] ||
+      DEFAULT_WAYPOINT_CATEGORIES[typeKey] || {
+        label: typeKey || 'Ponto',
+        shortLabel: typeKey || 'Ponto',
+        color: '#475569',
+        icon: '📍',
+      }
+    );
+  }
+
+  function handleAddCategory(e) {
+    e.preventDefault();
+    const cleanLabel = newCatForm.label.trim();
+    if (!cleanLabel) return;
+
+    const slugBase = cleanLabel
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    const key = `${slugBase || 'cat'}_${Date.now().toString(36).slice(-4)}`;
+
+    const updated = {
+      ...waypointCategories,
+      [key]: {
+        label: cleanLabel,
+        shortLabel: cleanLabel.length > 15 ? cleanLabel.slice(0, 14) + '…' : cleanLabel,
+        icon: newCatForm.icon || '📍',
+        color: newCatForm.color || '#2B5B84',
+        isCustom: true,
+      },
+    };
+    setWaypointCategories(updated);
+    setActiveTool(key);
+    setMapClickTarget('moto');
+    setNewCatForm({ label: '', icon: '📍', color: '#2B5B84' });
+  }
+
+  function handleDeleteCategory(keyToRemove) {
+    const keys = Object.keys(waypointCategories);
+    if (keys.length <= 1) {
+      return alert('Tem de existir pelo menos uma categoria ativa.');
+    }
+    const catName = waypointCategories[keyToRemove]?.label || keyToRemove;
+    if (!confirm(`Apagar a categoria "${catName}" da barra de ferramentas?`)) return;
+
+    const updated = { ...waypointCategories };
+    delete updated[keyToRemove];
+    setWaypointCategories(updated);
+
+    if (activeTool === keyToRemove) {
+      setActiveTool(Object.keys(updated)[0]);
+    }
+  }
+
+  function handleRestoreDefaultCategories() {
+    if (!confirm('Repor todas as categorias predefinidas originais?')) return;
+    setWaypointCategories({ ...DEFAULT_WAYPOINT_CATEGORIES });
+    setActiveTool('moto_parking');
+  }
 
   async function loadTripPois() {
     const { data } = await supabase
@@ -402,7 +516,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       const tool = activeToolRef.current;
       const coords = routeCoordsRef.current;
       const kmFromStart = computeKmFromStart(coords, e.latlng.lat, e.latlng.lng);
-      const cfg = WAYPOINT_CONFIG[tool] || WAYPOINT_CONFIG.meeting_point;
+      const cfg = getCategoryMeta(tool);
 
       const newId = crypto.randomUUID();
       skipFitBoundsOnceRef.current = true;
@@ -514,7 +628,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     skipFitBoundsOnceRef.current = false;
 
     waypoints.forEach((wp) => {
-      const cfg = WAYPOINT_CONFIG[wp.waypoint_type] || WAYPOINT_CONFIG.meeting_point;
+      const cfg = getCategoryMeta(wp.waypoint_type);
       const isSelected = wp.id === selectedWaypointId;
       const size = isSelected ? 34 : 28;
       const anchor = size / 2;
@@ -615,7 +729,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         });
       }
     });
-  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, selectedWaypointId]);
+  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, selectedWaypointId, waypointCategories]);
 
   function applyExtractedRoute(pts, fileName, extractedPins = []) {
     if (pts.length === 0) {
@@ -862,7 +976,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
               wpErr.message.includes('waypoint_type_check'))
           ) {
             throw new Error(
-              'Executa o ficheiro "supabase-migration-v8.6.0.sql" no SQL Editor do Supabase para atualizar as colunas e categorias de pontos.'
+              'Executa o ficheiro "supabase-migration-v8.7.0.sql" no SQL Editor do Supabase para atualizar as colunas e categorias de pontos.'
             );
           }
           throw wpErr;
@@ -926,6 +1040,8 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   }
 
   const selectedWaypoint = waypoints.find((w) => w.id === selectedWaypointId) || null;
+  const activeToolMeta = getCategoryMeta(activeTool);
+  const categoryEntries = Object.entries(waypointCategories);
 
   return (
     <div className="space-y-5">
@@ -1110,7 +1226,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 />
               </div>
 
-              {/* Lista de Pontos da Etapa com Seletor Direto de Categoria/Icone */}
+              {/* Lista de Pontos da Etapa */}
               {waypoints.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--muted)' }}>
@@ -1130,7 +1246,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                     {waypoints.map((w) => {
                       const isSelected = w.id === selectedWaypointId;
                       const walkCount = Array.isArray(w.sub_itinerary) ? w.sub_itinerary.length : 0;
-                      const wpCfg = WAYPOINT_CONFIG[w.waypoint_type] || WAYPOINT_CONFIG.meeting_point;
+                      const wpCfg = getCategoryMeta(w.waypoint_type);
                       return (
                         <div
                           key={w.id}
@@ -1150,7 +1266,6 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               : undefined
                           }
                         >
-                          {/* Seletor rapido direto na linha */}
                           <select
                             aria-label="Categoria e ícone do ponto"
                             title={`Categoria: ${wpCfg.label}`}
@@ -1163,7 +1278,12 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                             className="df-input px-1.5 py-1 text-[11px] font-semibold shrink-0 cursor-pointer"
                             style={{ borderColor: wpCfg.color }}
                           >
-                            {Object.entries(WAYPOINT_CONFIG).map(([k, cfg]) => (
+                            {!waypointCategories[w.waypoint_type] && (
+                              <option value={w.waypoint_type}>
+                                {wpCfg.icon} {wpCfg.shortLabel}
+                              </option>
+                            )}
+                            {categoryEntries.map(([k, cfg]) => (
                               <option key={k} value={k}>
                                 {cfg.icon} {cfg.shortLabel}
                               </option>
@@ -1230,7 +1350,13 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                       onChange={(e) => updateWaypointField(selectedWaypoint.id, { waypoint_type: e.target.value })}
                       className="df-input px-2 py-1 text-[11px] font-semibold"
                     >
-                      {Object.entries(WAYPOINT_CONFIG).map(([k, cfg]) => (
+                      {!waypointCategories[selectedWaypoint.waypoint_type] && (
+                        <option value={selectedWaypoint.waypoint_type}>
+                          {getCategoryMeta(selectedWaypoint.waypoint_type).icon}{' '}
+                          {getCategoryMeta(selectedWaypoint.waypoint_type).label}
+                        </option>
+                      )}
+                      {categoryEntries.map(([k, cfg]) => (
                         <option key={k} value={k}>
                           {cfg.icon} {cfg.label}
                         </option>
@@ -1426,52 +1552,228 @@ export default function StageBuilder({ tripId, onDataChanged }) {
               </button>
             </form>
 
-            {/* Painel do Mapa */}
-            <div className="lg:col-span-7 space-y-2.5 flex flex-col">
+            {/* Painel do Mapa com Barra Expansivel & Gestor de Categorias */}
+            <div className="lg:col-span-7 space-y-2 flex flex-col">
               <div
-                className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border"
+                className="p-2 rounded-xl border space-y-2"
                 style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
               >
                 {mapViewMode === 'single' ? (
                   <>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-semibold px-1.5" style={{ color: 'var(--muted)' }}>
-                        📍 Marcar:
-                      </span>
-                      {Object.entries(WAYPOINT_CONFIG).map(([k, cfg]) => {
-                        const selected = activeTool === k && mapClickTarget === 'moto';
-                        return (
+                    {/* Linha Compacta Sempre Visivel (economiza espaco vertical) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold pl-1 shrink-0" style={{ color: 'var(--muted)' }}>
+                          📍 Marcar:
+                        </span>
+
+                        {/* Dropdown rapido da ferramenta ativa quando recolhido */}
+                        <select
+                          aria-label="Selecionar tipo de ponto a marcar no mapa"
+                          value={activeTool}
+                          onChange={(e) => {
+                            setMapClickTarget('moto');
+                            setActiveTool(e.target.value);
+                          }}
+                          className="df-input px-2.5 py-1 text-xs font-bold cursor-pointer"
+                          style={{
+                            borderColor: mapClickTarget === 'moto' ? activeToolMeta.color : 'var(--line)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          {categoryEntries.map(([k, cfg]) => (
+                            <option key={k} value={k}>
+                              {cfg.icon} {cfg.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !isMarkerBarExpanded;
+                            setIsMarkerBarExpanded(next);
+                            if (!next) setShowCategoryManager(false);
+                          }}
+                          className="df-input px-2.5 py-1 text-xs font-semibold flex items-center gap-1 hover:opacity-85 shrink-0"
+                          title={isMarkerBarExpanded ? 'Recolher barra de categorias' : 'Expandir todas as categorias e gerir ícones'}
+                        >
+                          <span>{isMarkerBarExpanded ? '▴ Recolher' : `▾ Categorias (${categoryEntries.length})`}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {(selectedWaypointId || routeCoords.length > 0) && (
                           <button
-                            key={k}
                             type="button"
-                            onClick={() => {
-                              setMapClickTarget('moto');
-                              setActiveTool(k);
-                            }}
-                            className={`px-2 py-1 rounded-lg text-xs font-medium transition ${
-                              selected ? 'text-white font-semibold' : ''
-                            }`}
-                            style={
-                              selected
-                                ? { background: cfg.color }
-                                : { background: 'var(--surface)', color: 'var(--text)' }
-                            }
+                            onClick={handleFitEntireStage}
+                            className="df-input px-2.5 py-1 text-xs font-semibold hover:opacity-85"
+                            title="Enquadrar toda a etapa no mapa"
                           >
-                            {cfg.icon} {cfg.shortLabel}
+                            🔍 Ver etapa toda
                           </button>
-                        );
-                      })}
+                        )}
+                      </div>
                     </div>
 
-                    {(selectedWaypointId || routeCoords.length > 0) && (
-                      <button
-                        type="button"
-                        onClick={handleFitEntireStage}
-                        className="df-input px-2.5 py-1 text-xs font-semibold hover:opacity-85"
-                        title="Enquadrar toda a etapa no mapa"
-                      >
-                        🔍 Ver etapa toda
-                      </button>
+                    {/* Area Expansivel com Grelha de Categorias + Gerir/Adicionar/Apagar */}
+                    {isMarkerBarExpanded && (
+                      <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--line)' }}>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {categoryEntries.map(([k, cfg]) => {
+                            const selected = activeTool === k && mapClickTarget === 'moto';
+                            return (
+                              <div
+                                key={k}
+                                className={`inline-flex items-center rounded-lg text-xs font-medium border transition overflow-hidden ${
+                                  selected ? 'text-white font-semibold shadow-sm' : ''
+                                }`}
+                                style={
+                                  selected
+                                    ? { background: cfg.color, borderColor: cfg.color }
+                                    : { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--text)' }
+                                }
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMapClickTarget('moto');
+                                    setActiveTool(k);
+                                  }}
+                                  className="px-2 py-1 flex items-center gap-1"
+                                  title={`Selecionar ferramenta: ${cfg.label}`}
+                                >
+                                  <span>{cfg.icon}</span>
+                                  <span>{cfg.shortLabel}</span>
+                                </button>
+                                {showCategoryManager && categoryEntries.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCategory(k)}
+                                    title={`Apagar categoria "${cfg.label}"`}
+                                    className="px-1.5 py-1 text-[10px] font-bold hover:bg-black/20 border-l"
+                                    style={{
+                                      borderColor: selected ? 'rgba(255,255,255,0.3)' : 'var(--line)',
+                                      color: selected ? '#ffffff' : 'var(--red)',
+                                    }}
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => setShowCategoryManager(!showCategoryManager)}
+                            className="df-input px-2.5 py-1 text-xs font-semibold flex items-center gap-1"
+                            style={
+                              showCategoryManager
+                                ? { borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                                : undefined
+                            }
+                          >
+                            <span>{showCategoryManager ? '✓ Fechar gestão' : '➕ Gerir / Nova'}</span>
+                          </button>
+                        </div>
+
+                        {/* Painel para Adicionar Nova Categoria ou Apagar Existentes */}
+                        {showCategoryManager && (
+                          <div
+                            className="p-3 rounded-xl border space-y-2.5"
+                            style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold">
+                                ➕ Nova Categoria de Ponto
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleRestoreDefaultCategories}
+                                className="text-[11px] underline"
+                                style={{ color: 'var(--muted)' }}
+                              >
+                                Repor categorias originais
+                              </button>
+                            </div>
+
+                            <form onSubmit={handleAddCategory} className="space-y-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center text-base border shrink-0"
+                                  style={{ background: newCatForm.color, borderColor: '#fff' }}
+                                >
+                                  {newCatForm.icon}
+                                </span>
+                                <input
+                                  required
+                                  placeholder="Nome da categoria (ex.: Miradouro Secreto, Ferry, Camping)"
+                                  value={newCatForm.label}
+                                  onChange={(e) => setNewCatForm({ ...newCatForm, label: e.target.value })}
+                                  className="df-input px-2.5 py-1.5 text-xs flex-1 min-w-[180px]"
+                                />
+                                <button
+                                  type="submit"
+                                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white shrink-0"
+                                  style={{ background: 'var(--accent)' }}
+                                >
+                                  + Adicionar
+                                </button>
+                              </div>
+
+                              {/* Escolher Icone/Emoji */}
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-[10.5px] font-semibold mr-1" style={{ color: 'var(--muted)' }}>
+                                  Ícone:
+                                </span>
+                                {QUICK_EMOJI_CHOICES.map((em) => (
+                                  <button
+                                    key={em}
+                                    type="button"
+                                    onClick={() => setNewCatForm({ ...newCatForm, icon: em })}
+                                    className={`w-6 h-6 rounded text-xs flex items-center justify-center border ${
+                                      newCatForm.icon === em ? 'scale-110 font-bold' : 'opacity-80 hover:opacity-100'
+                                    }`}
+                                    style={
+                                      newCatForm.icon === em
+                                        ? { borderColor: 'var(--accent-bright)', background: 'var(--surface-hover)' }
+                                        : { borderColor: 'transparent' }
+                                    }
+                                  >
+                                    {em}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {/* Escolher Cor do Alfinete */}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10.5px] font-semibold mr-1" style={{ color: 'var(--muted)' }}>
+                                  Cor do alfinete:
+                                </span>
+                                {QUICK_COLOR_CHOICES.map((hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    onClick={() => setNewCatForm({ ...newCatForm, color: hex })}
+                                    className="w-5 h-5 rounded-full border-2 transition"
+                                    style={{
+                                      background: hex,
+                                      borderColor: newCatForm.color === hex ? '#ffffff' : 'transparent',
+                                      transform: newCatForm.color === hex ? 'scale(1.18)' : 'scale(1)',
+                                    }}
+                                    aria-label={`Cor ${hex}`}
+                                  />
+                                ))}
+                              </div>
+                            </form>
+
+                            <p className="text-[10.5px] m-0" style={{ color: 'var(--muted)' }}>
+                              Dica: Enquanto este painel está aberto, clica no <b>✕</b> ao lado de qualquer categoria acima para a apagar.
+                            </p>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </>
                 ) : (
@@ -1520,7 +1822,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
               <div
                 ref={mapRef}
-                className="h-[520px] w-full rounded-xl border z-0 flex-1"
+                className="h-[540px] w-full rounded-xl border z-0 flex-1"
                 style={{ borderColor: 'var(--line)' }}
               ></div>
             </div>

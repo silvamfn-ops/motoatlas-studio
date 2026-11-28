@@ -11,7 +11,7 @@ import StageBuilder from './components/StageBuilder';
 import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 
-const APP_VERSION = '8.6.0';
+const APP_VERSION = '8.7.0';
 
 applyMagicLinkIfPresent();
 
