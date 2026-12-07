@@ -211,6 +211,16 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
   const [statusMsg, setStatusMsg] = useState(null);
 
   const [mapViewMode, setMapViewMode] = useState('single');
+  const [isMapDetached, setIsMapDetached] = useState(false);
+  const [hasSecondMonitor, setHasSecondMonitor] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && Boolean(window.screen && window.screen.isExtended);
+    } catch (e) {
+      return false;
+    }
+  });
+  const detachedWinRef = useRef(null);
+  const mapChannelRef = useRef(null);
   const [showBuilderCard, setShowBuilderCard] = useState(true);
   const [showStageDetailsSection, setShowStageDetailsSection] = useState(true);
   const [showSavedListCard, setShowSavedListCard] = useState(true);
@@ -838,6 +848,14 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
   function handleSelectWaypoint(wp, { zoomMap = true, scrollList = true } = {}) {
     setSelectedWaypointId(wp.id);
 
+    if (zoomMap && isMapDetached && mapChannelRef.current) {
+      const hasWalkStops = Array.isArray(wp.sub_itinerary) && wp.sub_itinerary.length > 0;
+      mapChannelRef.current.postMessage({
+        type: 'FLY_TO_WAYPOINT',
+        payload: { id: wp.id, latitude: wp.latitude, longitude: wp.longitude, hasWalkStops },
+      });
+    }
+
     if (zoomMap && mapInstance.current) {
       if (mapViewMode !== 'single') {
         skipFitBoundsOnceRef.current = true;
@@ -909,6 +927,15 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
   }
 
   function handleFitEntireStage() {
+    if (isMapDetached && mapChannelRef.current) {
+      setSelectedWaypointId(null);
+      setMapClickTarget('moto');
+      mapChannelRef.current.postMessage({
+        type: 'FIT_ENTIRE_STAGE',
+        payload: { routeCoords, waypoints },
+      });
+      return;
+    }
     if (!mapInstance.current) return;
     setSelectedWaypointId(null);
     setMapClickTarget('moto');
@@ -1074,7 +1101,289 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
     });
   }
 
+  function addWaypointAtCoords(lat, lng) {
+    if (mapClickTargetRef.current === 'walk' && selectedWaypointIdRef.current) {
+      const targetWpId = selectedWaypointIdRef.current;
+      skipFitBoundsOnceRef.current = true;
+      setWaypoints((prev) =>
+        prev.map((w) => {
+          if (w.id !== targetWpId) return w;
+          const currentList = Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [];
+          const newStop = {
+            id: crypto.randomUUID(),
+            time: w.arrival_time || '12:15',
+            type: 'monument',
+            title: `Local a pé #${currentList.length + 1}`,
+            poi_id: '',
+            reservation_ref: '',
+            notes: '',
+            latitude: lat,
+            longitude: lng,
+          };
+          return {
+            ...w,
+            sub_itinerary: [...currentList, newStop],
+          };
+        })
+      );
+      return;
+    }
+
+    const tool = activeToolRef.current;
+    const coords = routeCoordsRef.current;
+    const kmFromStart = computeKmFromStart(coords, lat, lng);
+    const isWalkDay = stageRoadTypeRef.current === 'walking';
+    const effectiveTool = isWalkDay ? 'moto_parking' : tool;
+    const effectiveCfg = getCategoryMeta(effectiveTool);
+    const newId = crypto.randomUUID();
+    skipFitBoundsOnceRef.current = true;
+    setSelectedWaypointId(newId);
+    if (isWalkDay) {
+      setMapClickTarget('walk');
+    }
+    setWaypoints((prev) =>
+      [
+        ...prev,
+        {
+          id: newId,
+          name: isWalkDay
+            ? `Ponto de Partida a Pé #${prev.length + 1}`
+            : effectiveTool === 'moto_parking'
+            ? `Estacionamento Motas #${prev.length + 1}`
+            : `${effectiveCfg.shortLabel} #${prev.length + 1}`,
+          waypoint_type: effectiveTool,
+          latitude: lat,
+          longitude: lng,
+          km_from_start: isWalkDay ? 0 : kmFromStart,
+          arrival_time: isWalkDay ? '09:30' : effectiveTool === 'moto_parking' ? '12:00' : '',
+          departure_time: isWalkDay ? '18:30' : effectiveTool === 'moto_parking' ? '15:00' : '',
+          stop_duration_minutes: isWalkDay
+            ? 480
+            : effectiveTool === 'moto_parking'
+            ? 120
+            : effectiveTool === 'restaurant'
+            ? 75
+            : effectiveTool === 'fuel' || effectiveTool === 'coffee_stop'
+            ? 20
+            : effectiveTool === 'viewpoint'
+            ? 15
+            : 0,
+          is_via_point: false,
+          tz_mode: 'auto',
+          detected_tz_offset_minutes: detectTimezoneOffsetMinutes(lat, lng),
+          manual_tz_offset_minutes: detectTimezoneOffsetMinutes(lat, lng),
+          sub_itinerary: [],
+          notes: '',
+        },
+      ].sort((a, b) => a.km_from_start - b.km_from_start)
+    );
+  }
+
+  function handleDetachMapWindow() {
+    if (typeof BroadcastChannel === 'undefined') {
+      setStatusMsg({
+        type: 'info',
+        text: 'Este navegador não suporta sincronização multi-janela. O mapa mantém-se integrado aqui.',
+      });
+      return;
+    }
+
+    // Se já estiver aberta, foca a janela existente
+    if (detachedWinRef.current && !detachedWinRef.current.closed) {
+      detachedWinRef.current.focus();
+      setIsMapDetached(true);
+      return;
+    }
+
+    const url = new URL(window.location.href);
+    url.searchParams.set('detachedMap', '1');
+
+    // Tenta posicionar automaticamente no monitor horizontal à direita se o ambiente tiver 2 monitores
+    const isExtended = Boolean(window.screen && window.screen.isExtended);
+    const availLeft = typeof window.screen?.availLeft === 'number' ? window.screen.availLeft : 0;
+    const screenW = window.screen?.availWidth || 1280;
+    const screenH = window.screen?.availHeight || 800;
+
+    // Se o monitor atual for vertical (altura > largura), tenta abrir à direita dele
+    const isCurrentVertical = window.innerHeight > window.innerWidth;
+    const targetLeft = isCurrentVertical ? availLeft + screenW : availLeft + 80;
+    const targetTop = 40;
+    const popupFeatures = `popup=yes,width=1280,height=${Math.min(900, screenH - 60)},left=${targetLeft},top=${targetTop},resizable=yes,scrollbars=no`;
+
+    const popup = window.open(url.toString(), 'MotoAtlasDetachedMap', popupFeatures);
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      // Fallback seguro: se o popup for bloqueado ou não houver 2.º monitor, mantém tudo no ecrã atual
+      setIsMapDetached(false);
+      setStatusMsg({
+        type: 'info',
+        text: 'A janela externa não foi aberta (pop-up bloqueado ou ecrã único). O mapa continua a funcionar normalmente aqui.',
+      });
+      return;
+    }
+
+    detachedWinRef.current = popup;
+    setIsMapDetached(true);
+    setStatusMsg({
+      type: 'success',
+      text: isExtended
+        ? 'Mapa destacado! Arrasta ou maximiza a janela no monitor horizontal (sincronização em tempo real ativa).'
+        : 'Mapa aberto em janela separada! Se só tiveres 1 monitor, clica em "↙ Voltar Mapa Aqui" a qualquer momento.',
+    });
+  }
+
+  function handleReattachMapWindow() {
+    try {
+      mapChannelRef.current?.postMessage({ type: 'CLOSE_DETACHED' });
+      if (detachedWinRef.current && !detachedWinRef.current.closed) {
+        detachedWinRef.current.close();
+      }
+    } catch (e) {}
+    detachedWinRef.current = null;
+    setIsMapDetached(false);
+  }
+
+  // Detetar ligação/desligação de 2.º monitor (Screen Details / isExtended)
   useEffect(() => {
+    const checkScreens = () => {
+      try {
+        setHasSecondMonitor(Boolean(window.screen && window.screen.isExtended));
+      } catch (e) {
+        setHasSecondMonitor(false);
+      }
+    };
+    checkScreens();
+    window.addEventListener('resize', checkScreens);
+    return () => window.removeEventListener('resize', checkScreens);
+  }, []);
+
+  // Canal de sincronização bidirecional entre janela principal e janela destacada
+  const latestStateForSyncRef = useRef({});
+  latestStateForSyncRef.current = {
+    themeMode: localStorage.getItem('ma_theme_mode') || 'light',
+    mapViewMode,
+    savedStages,
+    editingStageId,
+    routeCoords,
+    waypoints,
+    selectedWaypointId,
+    waypointCategories,
+    previewStage,
+    previewWaypoints,
+    searchPreviewPin,
+    activeTool,
+    stageTitle: form.title ? `Dia ${form.day_number} — ${form.title}` : `Dia ${form.day_number}`,
+  };
+
+  const handlersForSyncRef = useRef({});
+  handlersForSyncRef.current = {
+    addWaypointAtCoords,
+    handleSelectWaypoint,
+    handleDragWaypointEnd,
+    handleAddSearchPinAsWaypoint,
+    handleAddSearchPinAsWalkStop,
+  };
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel('motoatlas_detached_map_v1');
+    mapChannelRef.current = ch;
+
+    ch.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'DETACHED_READY') {
+        setIsMapDetached(true);
+        ch.postMessage({ type: 'STATE_SYNC', payload: latestStateForSyncRef.current });
+      } else if (msg.type === 'DETACHED_CLOSED') {
+        detachedWinRef.current = null;
+        setIsMapDetached(false);
+      } else if (msg.type === 'MAP_DBLCLICK' && msg.payload) {
+        handlersForSyncRef.current.addWaypointAtCoords(msg.payload.lat, msg.payload.lng);
+      } else if (msg.type === 'SELECT_WAYPOINT' && msg.payload) {
+        const wp = latestStateForSyncRef.current.waypoints.find((w) => w.id === msg.payload.id);
+        if (wp) {
+          handlersForSyncRef.current.handleSelectWaypoint(wp, { zoomMap: false, scrollList: true });
+        }
+      } else if (msg.type === 'DRAG_WAYPOINT_END' && msg.payload) {
+        handlersForSyncRef.current.handleDragWaypointEnd(msg.payload.id, {
+          lat: msg.payload.lat,
+          lng: msg.payload.lng,
+        });
+      } else if (msg.type === 'SET_ACTIVE_TOOL' && msg.payload?.tool) {
+        setMapClickTarget('moto');
+        setActiveTool(msg.payload.tool);
+      } else if (msg.type === 'SET_MAP_VIEW_MODE' && msg.payload?.mode) {
+        setMapViewMode(msg.payload.mode);
+      } else if (msg.type === 'SEARCH_PIN_SELECTED' && msg.payload) {
+        setSearchPreviewPin(msg.payload);
+      } else if (msg.type === 'ADD_SEARCH_PIN_WAYPOINT') {
+        handlersForSyncRef.current.handleAddSearchPinAsWaypoint();
+      } else if (msg.type === 'ADD_SEARCH_PIN_WALK') {
+        handlersForSyncRef.current.handleAddSearchPinAsWalkStop();
+      } else if (msg.type === 'CLEAR_SEARCH_PIN') {
+        setSearchPreviewPin(null);
+      }
+    };
+
+    // Vigilância caso a janela externa seja fechada abruptamente (ex.: Alt+F4 ou crash)
+    const watchdog = setInterval(() => {
+      if (detachedWinRef.current && detachedWinRef.current.closed) {
+        detachedWinRef.current = null;
+        setIsMapDetached(false);
+      }
+    }, 1200);
+
+    const closeOnMainUnload = () => {
+      try {
+        ch.postMessage({ type: 'CLOSE_DETACHED' });
+      } catch (e) {}
+    };
+    window.addEventListener('beforeunload', closeOnMainUnload);
+
+    return () => {
+      clearInterval(watchdog);
+      window.removeEventListener('beforeunload', closeOnMainUnload);
+      ch.close();
+    };
+  }, []);
+
+  // Enviar atualizações de estado para o mapa no 2.º monitor sempre que algo muda
+  useEffect(() => {
+    if (!isMapDetached || !mapChannelRef.current) return;
+    mapChannelRef.current.postMessage({
+      type: 'STATE_SYNC',
+      payload: latestStateForSyncRef.current,
+    });
+  }, [
+    isMapDetached,
+    mapViewMode,
+    savedStages,
+    editingStageId,
+    routeCoords,
+    waypoints,
+    selectedWaypointId,
+    waypointCategories,
+    previewStage,
+    previewWaypoints,
+    searchPreviewPin,
+    activeTool,
+    form.title,
+    form.day_number,
+  ]);
+
+  // Limpar instância do Leaflet quando o mapa é destacado e reinicializar quando regressa
+  useEffect(() => {
+    if (isMapDetached && mapInstance.current) {
+      try {
+        mapInstance.current.remove();
+      } catch (e) {}
+      mapInstance.current = null;
+      layerGroup.current = null;
+    }
+  }, [isMapDetached]);
+
+  useEffect(() => {
+    if (isMapDetached) return;
     if (mapInstance.current || !mapRef.current) return;
     const map = L.map(mapRef.current, { doubleClickZoom: false }).setView([38.75, -8.5], 6);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -1169,7 +1478,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
     });
     ro.observe(mapRef.current);
     return () => ro.disconnect();
-  }, [showBuilderCard]);
+  }, [showBuilderCard, isMapDetached]);
 
   useEffect(() => {
     if (!mapInstance.current) return;
@@ -1913,6 +2222,38 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
               </button>
             </div>
 
+            {!isMapDetached ? (
+              <button
+                type="button"
+                onClick={handleDetachMapWindow}
+                className="df-input px-2.5 py-1.5 text-xs font-semibold hidden lg:inline-flex items-center gap-1.5 hover:opacity-90"
+                style={
+                  hasSecondMonitor
+                    ? { borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                    : undefined
+                }
+                title={
+                  hasSecondMonitor
+                    ? '2.º monitor detetado! Abre o mapa numa janela independente para arrastares para o monitor horizontal'
+                    : 'Abrir o mapa numa janela separada (ideal se ligares um 2.º monitor)'
+                }
+              >
+                <span>↗</span>
+                <span>{hasSecondMonitor ? 'Mapa 2.º Monitor' : 'Destacar Mapa'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleReattachMapWindow}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow-sm"
+                style={{ background: '#059669' }}
+                title="Fechar a janela do 2.º monitor e repor o mapa aqui"
+              >
+                <span>↙</span>
+                <span>Voltar Mapa Aqui</span>
+              </button>
+            )}
+
             {editingStageId && (
               <button
                 type="button"
@@ -1942,7 +2283,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
           >
             <form
               onSubmit={handleSave}
-              className={`lg:col-span-5 ${
+              className={`${isMapDetached ? 'lg:col-span-12' : 'lg:col-span-5'} ${
                 !showSavedListCard ? 'flex flex-col justify-between gap-3' : 'space-y-3.5'
               }`}
             >
@@ -2892,7 +3233,42 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
               </button>
             </form>
 
-            {/* Painel do Mapa com Barra Expansivel & Gestor de Categorias */}
+            {isMapDetached ? (
+              <div
+                className="lg:col-span-12 p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs"
+                style={{ background: 'rgba(107, 165, 216, 0.1)', borderColor: 'var(--accent-bright)' }}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-lg">🖥️</span>
+                  <div>
+                    <div className="font-bold" style={{ color: 'var(--accent-bright)' }}>
+                      Mapa ativo no 2.º monitor (sincronização em tempo real)
+                    </div>
+                    <div style={{ color: 'var(--muted)' }}>
+                      A lista de paragens ocupa agora 100% da largura deste monitor vertical. Se fechares a outra janela, o mapa regressa aqui automaticamente.
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => detachedWinRef.current?.focus()}
+                    className="df-input px-3 py-1.5 font-semibold"
+                  >
+                    👁️ Focar janela do mapa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReattachMapWindow}
+                    className="px-3 py-1.5 rounded-lg font-semibold text-white"
+                    style={{ background: '#059669' }}
+                  >
+                    ↙ Devolver mapa a este ecrã
+                  </button>
+                </div>
+              </div>
+            ) : (
+            /* Painel do Mapa com Barra Expansivel & Gestor de Categorias */
             <div className="lg:col-span-7 space-y-2 flex flex-col">
               <div
                 className="p-2 rounded-xl border space-y-2"
@@ -3327,6 +3703,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                 }}
               ></div>
             </div>
+            )}
           </div>
         )}
       </div>
