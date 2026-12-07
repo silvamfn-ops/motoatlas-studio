@@ -213,6 +213,13 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const [stageDepartureTime, setStageDepartureTime] = useState('08:30');
   const [legDurationsMinutes, setLegDurationsMinutes] = useState(null);
 
+  // Pesquisa de locais / monumentos / moradas no mapa (Nominatim)
+  const [mapSearchQuery, setMapSearchQuery] = useState('');
+  const [mapSearchResults, setMapSearchResults] = useState([]);
+  const [mapSearching, setMapSearching] = useState(false);
+  const [mapSearchError, setMapSearchError] = useState('');
+  const [searchPreviewPin, setSearchPreviewPin] = useState(null);
+
   const [form, setForm] = useState({
     day_number: 1,
     stage_date: '',
@@ -392,6 +399,208 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     if (!confirm('Repor todas as categorias predefinidas originais?')) return;
     setWaypointCategories({ ...DEFAULT_WAYPOINT_CATEGORIES });
     setActiveTool('moto_parking');
+  }
+
+  async function handleMapSearch(e) {
+    if (e) e.preventDefault();
+    const q = mapSearchQuery.trim();
+    if (!q) return;
+    setMapSearching(true);
+    setMapSearchError('');
+    setMapSearchResults([]);
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&addressdetails=1&q=${encodeURIComponent(q)}`;
+      const res = await fetch(url, {
+        headers: {
+          'Accept-Language': 'pt-PT,pt,es,en',
+        },
+      });
+      if (!res.ok) throw new Error('Falha na pesquisa geográfica');
+      const data = await res.json();
+      if (!Array.isArray(data) || data.length === 0) {
+        setMapSearchError('Nenhum local encontrado. Tenta incluir a cidade ou país (ex.: "Alcázar de los Duques de Feria, Zafra").');
+      } else {
+        setMapSearchResults(data);
+        const top = data[0];
+        const lat = parseFloat(top.lat);
+        const lon = parseFloat(top.lon);
+        const shortName = top.name || (top.display_name ? top.display_name.split(',')[0].trim() : q);
+        if (!isNaN(lat) && !isNaN(lon)) {
+          setSearchPreviewPin({
+            name: shortName,
+            displayName: top.display_name || shortName,
+            latitude: lat,
+            longitude: lon,
+          });
+          if (mapInstance.current) {
+            mapInstance.current.setView([lat, lon], 16);
+          }
+        }
+      }
+    } catch (err) {
+      setMapSearchError('Erro ao pesquisar no mapa: ' + (err.message || 'tenta novamente'));
+    } finally {
+      setMapSearching(false);
+    }
+  }
+
+  function handleSelectSearchResult(item) {
+    const lat = parseFloat(item.lat);
+    const lon = parseFloat(item.lon);
+    if (isNaN(lat) || isNaN(lon)) return;
+    const shortName = item.name || (item.display_name ? item.display_name.split(',')[0].trim() : mapSearchQuery.trim());
+    setSearchPreviewPin({
+      name: shortName,
+      displayName: item.display_name || shortName,
+      latitude: lat,
+      longitude: lon,
+    });
+    setMapSearchResults([]);
+    if (mapInstance.current) {
+      mapInstance.current.setView([lat, lon], 16);
+    }
+  }
+
+  function handleAddSearchPinAsWaypoint() {
+    if (!searchPreviewPin) return;
+    const isWalkDay = form.road_type === 'walking';
+    const effectiveTool = isWalkDay ? 'moto_parking' : activeTool;
+    const kmFromStart = isWalkDay
+      ? 0
+      : computeKmFromStart(routeCoords, searchPreviewPin.latitude, searchPreviewPin.longitude);
+    const newId = crypto.randomUUID();
+    skipFitBoundsOnceRef.current = true;
+    setSelectedWaypointId(newId);
+    if (isWalkDay) {
+      setMapClickTarget('walk');
+    }
+    setWaypoints((prev) =>
+      [
+        ...prev,
+        {
+          id: newId,
+          name: searchPreviewPin.name,
+          waypoint_type: effectiveTool,
+          latitude: searchPreviewPin.latitude,
+          longitude: searchPreviewPin.longitude,
+          km_from_start: kmFromStart,
+          arrival_time: isWalkDay ? '09:30' : effectiveTool === 'moto_parking' ? '12:00' : '',
+          departure_time: isWalkDay ? '18:30' : effectiveTool === 'moto_parking' ? '15:00' : '',
+          stop_duration_minutes: isWalkDay
+            ? 480
+            : effectiveTool === 'moto_parking'
+            ? 120
+            : effectiveTool === 'restaurant'
+            ? 75
+            : effectiveTool === 'fuel' || effectiveTool === 'coffee_stop'
+            ? 20
+            : effectiveTool === 'viewpoint'
+            ? 15
+            : 0,
+          is_via_point: false,
+          tz_mode: 'auto',
+          detected_tz_offset_minutes: detectTimezoneOffsetMinutes(
+            searchPreviewPin.latitude,
+            searchPreviewPin.longitude
+          ),
+          manual_tz_offset_minutes: detectTimezoneOffsetMinutes(
+            searchPreviewPin.latitude,
+            searchPreviewPin.longitude
+          ),
+          sub_itinerary: [],
+          notes: searchPreviewPin.displayName !== searchPreviewPin.name ? searchPreviewPin.displayName : '',
+        },
+      ].sort((a, b) => a.km_from_start - b.km_from_start)
+    );
+    setStatusMsg({
+      type: 'success',
+      text: `Ponto "${searchPreviewPin.name}" adicionado à etapa!`,
+    });
+    setSearchPreviewPin(null);
+    setMapSearchResults([]);
+  }
+
+  function handleAddSearchPinAsWalkStop() {
+    if (!searchPreviewPin) return;
+    let targetWpId = selectedWaypointId;
+    if (!targetWpId && waypoints.length > 0) {
+      targetWpId = waypoints[0].id;
+      setSelectedWaypointId(targetWpId);
+    }
+    if (!targetWpId) {
+      const baseId = crypto.randomUUID();
+      const isWalkDay = form.road_type === 'walking';
+      const newStop = {
+        id: crypto.randomUUID(),
+        time: isWalkDay ? '10:00' : '12:15',
+        type: 'monument',
+        title: searchPreviewPin.name,
+        poi_id: '',
+        reservation_ref: '',
+        notes: searchPreviewPin.displayName !== searchPreviewPin.name ? searchPreviewPin.displayName : '',
+        latitude: searchPreviewPin.latitude,
+        longitude: searchPreviewPin.longitude,
+      };
+      skipFitBoundsOnceRef.current = true;
+      setSelectedWaypointId(baseId);
+      setWaypoints((prev) => [
+        ...prev,
+        {
+          id: baseId,
+          name: isWalkDay ? `Base a Pé (${searchPreviewPin.name})` : `Estacionamento (${searchPreviewPin.name})`,
+          waypoint_type: 'moto_parking',
+          latitude: searchPreviewPin.latitude,
+          longitude: searchPreviewPin.longitude,
+          km_from_start: isWalkDay
+            ? 0
+            : computeKmFromStart(routeCoords, searchPreviewPin.latitude, searchPreviewPin.longitude),
+          arrival_time: isWalkDay ? '09:30' : '12:00',
+          departure_time: isWalkDay ? '18:30' : '15:00',
+          stop_duration_minutes: isWalkDay ? 480 : 120,
+          is_via_point: false,
+          tz_mode: 'auto',
+          detected_tz_offset_minutes: detectTimezoneOffsetMinutes(
+            searchPreviewPin.latitude,
+            searchPreviewPin.longitude
+          ),
+          manual_tz_offset_minutes: detectTimezoneOffsetMinutes(
+            searchPreviewPin.latitude,
+            searchPreviewPin.longitude
+          ),
+          sub_itinerary: [newStop],
+          notes: '',
+        },
+      ]);
+    } else {
+      skipFitBoundsOnceRef.current = true;
+      setWaypoints((prev) =>
+        prev.map((w) => {
+          if (w.id !== targetWpId) return w;
+          const currentList = Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [];
+          const newStop = {
+            id: crypto.randomUUID(),
+            time: w.arrival_time || '12:15',
+            type: 'monument',
+            title: searchPreviewPin.name,
+            poi_id: '',
+            reservation_ref: '',
+            notes: searchPreviewPin.displayName !== searchPreviewPin.name ? searchPreviewPin.displayName : '',
+            latitude: searchPreviewPin.latitude,
+            longitude: searchPreviewPin.longitude,
+          };
+          return {
+            ...w,
+            sub_itinerary: [...currentList, newStop].sort((a, b) => (a.time || '').localeCompare(b.time || '')),
+          };
+        })
+      );
+    }
+    setStatusMsg({
+      type: 'success',
+      text: `"${searchPreviewPin.name}" adicionado ao Circuito a Pé!`,
+    });
+    setSearchPreviewPin(null);
+    setMapSearchResults([]);
   }
 
   async function geocodePlaceName(placeName) {
@@ -695,6 +904,18 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     if (!mapInstance.current) return;
     setSelectedWaypointId(null);
     setMapClickTarget('moto');
+    if (searchPreviewPin && mapViewMode === 'single') {
+      const previewIcon = L.divIcon({
+        className: '',
+        html: `<div style="background:#f59e0b;color:#111827;border:2px solid #ffffff;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:800;box-shadow:0 3px 10px rgba(0,0,0,0.45);white-space:nowrap;transform:translate(-50%,-100%);">🔎 ${searchPreviewPin.name}</div>`,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+      L.marker([searchPreviewPin.latitude, searchPreviewPin.longitude], { icon: previewIcon, zIndexOffset: 1000 })
+        .bindPopup(`<b>🔎 ${searchPreviewPin.name}</b><br><small>${searchPreviewPin.displayName}</small>`)
+        .addTo(layerGroup.current);
+    }
+
     if (routeCoords.length > 0) {
       const bounds = L.latLngBounds(routeCoords);
       mapInstance.current.fitBounds(bounds, { padding: [30, 30] });
@@ -1061,7 +1282,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         });
       }
     });
-  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, selectedWaypointId, waypointCategories]);
+  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, selectedWaypointId, waypointCategories, searchPreviewPin]);
 
   function applyExtractedRoute(pts, fileName, extractedPins = []) {
     if (pts.length === 0) {
@@ -2413,6 +2634,121 @@ export default function StageBuilder({ tripId, onDataChanged }) {
               >
                 {mapViewMode === 'single' ? (
                   <>
+                    {/* Barra de Pesquisa Rapida de Locais / Monumentos no Mapa */}
+                    <div className="space-y-1.5 pb-2 border-b" style={{ borderColor: 'var(--line)' }}>
+                      <form onSubmit={handleMapSearch} className="flex items-center gap-1.5">
+                        <div className="relative flex-1 min-w-0">
+                          <input
+                            type="text"
+                            value={mapSearchQuery}
+                            onChange={(e) => {
+                              setMapSearchQuery(e.target.value);
+                              if (mapSearchError) setMapSearchError('');
+                            }}
+                            placeholder="🔎 Procurar local ou monumento (ex.: Alcázar de los Duques de Feria Zafra)..."
+                            aria-label="Procurar local ou monumento no mapa"
+                            className="df-input w-full pl-3 pr-7 py-1.5 text-xs"
+                          />
+                          {(mapSearchQuery || searchPreviewPin || mapSearchResults.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMapSearchQuery('');
+                                setMapSearchResults([]);
+                                setMapSearchError('');
+                                setSearchPreviewPin(null);
+                              }}
+                              title="Limpar pesquisa"
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-xs font-bold opacity-70 hover:opacity-100"
+                              style={{ color: 'var(--muted)' }}
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={mapSearching || !mapSearchQuery.trim()}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white shrink-0 disabled:opacity-50"
+                          style={{ background: 'var(--accent)' }}
+                        >
+                          {mapSearching ? '⏳...' : 'Procurar'}
+                        </button>
+                      </form>
+
+                      {mapSearchError && (
+                        <div className="text-[11px] font-medium px-1" style={{ color: 'var(--warn)' }}>
+                          ⚠️ {mapSearchError}
+                        </div>
+                      )}
+
+                      {mapSearchResults.length > 0 && (
+                        <div
+                          className="rounded-lg border divide-y max-h-40 overflow-y-auto text-xs"
+                          style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                        >
+                          {mapSearchResults.map((item, idx) => (
+                            <button
+                              key={`${item.place_id || idx}`}
+                              type="button"
+                              onClick={() => handleSelectSearchResult(item)}
+                              className="w-full text-left px-2.5 py-1.5 hover:opacity-85 transition flex items-start gap-2"
+                              style={{ borderColor: 'var(--line)' }}
+                            >
+                              <span className="shrink-0 mt-0.5">📍</span>
+                              <span className="min-w-0 flex-1">
+                                <span className="font-semibold block truncate">
+                                  {item.name || item.display_name.split(',')[0]}
+                                </span>
+                                <span className="text-[10.5px] block truncate" style={{ color: 'var(--muted)' }}>
+                                  {item.display_name}
+                                </span>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {searchPreviewPin && (
+                        <div
+                          className="p-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs"
+                          style={{
+                            background: 'rgba(245, 158, 11, 0.12)',
+                            borderColor: '#f59e0b',
+                          }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold truncate" style={{ color: 'var(--warn)' }}>
+                              🔎 {searchPreviewPin.name}
+                            </div>
+                            <div className="text-[10.5px] truncate" style={{ color: 'var(--muted)' }}>
+                              {searchPreviewPin.displayName}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={handleAddSearchPinAsWaypoint}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white"
+                              style={{ background: 'var(--accent)' }}
+                              title="Adicionar este local como ponto/paragem da etapa"
+                            >
+                              + Ponto ({isWalkingStage ? 'Base' : activeToolMeta.shortLabel})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleAddSearchPinAsWalkStop}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white"
+                              style={{ background: '#059669' }}
+                              title="Adicionar este local como visita no Circuito a Pé"
+                            >
+                              + Visita a Pé 🚶
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-xs font-semibold pl-1 shrink-0" style={{ color: 'var(--muted)' }}>
