@@ -932,10 +932,62 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     }
   }
 
+  function syncWaypointWithWalkItinerary(wp) {
+    const list = Array.isArray(wp.sub_itinerary) ? wp.sub_itinerary : [];
+    if (list.length === 0 || !wp.arrival_time || !wp.arrival_time.includes(':')) return wp;
+    const [ah, am] = wp.arrival_time.split(':').map(Number);
+    if (isNaN(ah) || isNaN(am)) return wp;
+    const arrMins = ah * 60 + am;
+
+    let latestEnd = null;
+    for (const st of list) {
+      if (st && typeof st.time === 'string' && st.time.includes(':')) {
+        const [sh, sm] = st.time.split(':').map(Number);
+        if (!isNaN(sh) && !isNaN(sm)) {
+          const endMins = sh * 60 + sm + (Math.max(10, Number(st.duration_minutes) || 15));
+          if (latestEnd === null || endMins > latestEnd) latestEnd = endMins;
+        }
+      }
+    }
+    if (latestEnd === null) return wp;
+
+    let neededStop = latestEnd - arrMins;
+    if (neededStop < -720) neededStop += 1440;
+    if (neededStop > 0) {
+      neededStop += 10; // +10 min de margem de regresso às motas
+      const currentStop = Math.max(0, Number(wp.stop_duration_minutes) || 0);
+      const nextStop = Math.max(currentStop, neededStop);
+      const totalDep = (arrMins + nextStop) % 1440;
+      const nextDepStr = `${Math.floor(totalDep / 60).toString().padStart(2, '0')}:${(totalDep % 60)
+        .toString()
+        .padStart(2, '0')}`;
+      return {
+        ...wp,
+        stop_duration_minutes: nextStop,
+        departure_time: nextDepStr,
+      };
+    }
+    return wp;
+  }
+
+  function applyCascadeToWaypoints(nextList, customStartTime = stageDepartureTime) {
+    if (form.road_type === 'walking' || !Array.isArray(nextList) || nextList.length === 0) {
+      return nextList;
+    }
+    const res = recalculateStageTimeline({
+      startTimeStr: customStartTime,
+      waypoints: nextList,
+      totalDistanceKm: form.estimated_distance_km,
+      totalRidingMinutes: form.estimated_duration_minutes,
+      legDurationsMinutes,
+    });
+    return res.updatedWaypoints;
+  }
+
   function addWalkStopToWaypoint(wpId, customStop = null) {
     skipFitBoundsOnceRef.current = true;
-    setWaypoints((prev) =>
-      prev.map((w) => {
+    setWaypoints((prev) => {
+      const mapped = prev.map((w) => {
         if (w.id !== wpId) return w;
         const currentList = Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [];
         const defaultTime =
@@ -955,23 +1007,26 @@ export default function StageBuilder({ tripId, onDataChanged }) {
           longitude: w.longitude + 0.0006 * (currentList.length + 1),
         };
 
-        return {
+        return syncWaypointWithWalkItinerary({
           ...w,
           sub_itinerary: [...currentList, newStop],
-        };
-      })
-    );
+        });
+      });
+      return applyCascadeToWaypoints(mapped);
+    });
   }
 
   function updateWalkStop(wpId, stopId, patch) {
     skipFitBoundsOnceRef.current = true;
-    setWaypoints((prev) =>
-      prev.map((w) => {
+    setWaypoints((prev) => {
+      const mapped = prev.map((w) => {
         if (w.id !== wpId) return w;
         const updated = (w.sub_itinerary || []).map((s) => (s.id === stopId ? { ...s, ...patch } : s));
-        return { ...w, sub_itinerary: updated };
-      })
-    );
+        const nextWp = { ...w, sub_itinerary: updated };
+        return patch.time !== undefined ? syncWaypointWithWalkItinerary(nextWp) : nextWp;
+      });
+      return patch.time !== undefined ? applyCascadeToWaypoints(mapped) : mapped;
+    });
   }
 
   function reorderWalkStops(wpId, fromIdx, toIdx) {
@@ -1585,7 +1640,17 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
   function updateWaypointField(id, patch) {
     skipFitBoundsOnceRef.current = true;
-    setWaypoints((prev) => prev.map((w) => (w.id === id ? { ...w, ...patch } : w)));
+    setWaypoints((prev) => {
+      const mapped = prev.map((w) => (w.id === id ? { ...w, ...patch } : w));
+      const affectsSchedule =
+        patch.stop_duration_minutes !== undefined ||
+        patch.departure_time !== undefined ||
+        patch.arrival_time !== undefined ||
+        patch.is_via_point !== undefined ||
+        patch.tz_mode !== undefined ||
+        patch.manual_tz_offset_minutes !== undefined;
+      return affectsSchedule ? applyCascadeToWaypoints(mapped) : mapped;
+    });
   }
 
   async function handleSave(e) {
@@ -1656,8 +1721,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         targetStageId = stage.id;
       }
 
-      if (waypoints.length > 0 && targetStageId) {
-        const wpRows = waypoints.map((w, idx) => ({
+      const finalWaypointsToSave =
+        !isWalk && waypoints.length > 0 ? applyCascadeToWaypoints(waypoints, stageDepartureTime) : waypoints;
+
+      if (finalWaypointsToSave.length > 0 && targetStageId) {
+        const wpRows = finalWaypointsToSave.map((w, idx) => ({
           stage_id: targetStageId,
           order_index: idx + 1,
           name: w.name,
