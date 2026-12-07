@@ -220,6 +220,10 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const [mapSearchError, setMapSearchError] = useState('');
   const [searchPreviewPin, setSearchPreviewPin] = useState(null);
 
+  // Drag-and-drop para reordenar passos do Roteiro a Pé pelo talão numérico
+  const [draggedWalkStopIdx, setDraggedWalkStopIdx] = useState(null);
+  const [dragOverWalkStopIdx, setDragOverWalkStopIdx] = useState(null);
+
   const [form, setForm] = useState({
     day_number: 1,
     stage_date: '',
@@ -590,7 +594,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
           };
           return {
             ...w,
-            sub_itinerary: [...currentList, newStop].sort((a, b) => (a.time || '').localeCompare(b.time || '')),
+            sub_itinerary: [...currentList, newStop],
           };
         })
       );
@@ -950,7 +954,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
         return {
           ...w,
-          sub_itinerary: [...currentList, newStop].sort((a, b) => (a.time || '').localeCompare(b.time || '')),
+          sub_itinerary: [...currentList, newStop],
         };
       })
     );
@@ -962,10 +966,22 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       prev.map((w) => {
         if (w.id !== wpId) return w;
         const updated = (w.sub_itinerary || []).map((s) => (s.id === stopId ? { ...s, ...patch } : s));
-        if (patch.time !== undefined) {
-          updated.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-        }
         return { ...w, sub_itinerary: updated };
+      })
+    );
+  }
+
+  function reorderWalkStops(wpId, fromIdx, toIdx) {
+    if (fromIdx === null || toIdx === null || fromIdx === toIdx) return;
+    skipFitBoundsOnceRef.current = true;
+    setWaypoints((prev) =>
+      prev.map((w) => {
+        if (w.id !== wpId) return w;
+        const list = [...(w.sub_itinerary || [])];
+        if (fromIdx < 0 || fromIdx >= list.length || toIdx < 0 || toIdx >= list.length) return w;
+        const [moved] = list.splice(fromIdx, 1);
+        list.splice(toIdx, 0, moved);
+        return { ...w, sub_itinerary: list };
       })
     );
   }
@@ -1028,7 +1044,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
             };
             return {
               ...w,
-              sub_itinerary: [...currentList, newStop].sort((a, b) => (a.time || '').localeCompare(b.time || '')),
+              sub_itinerary: [...currentList, newStop],
             };
           })
         );
@@ -2539,19 +2555,59 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                         Adiciona visitas, monumentos ou o almoço reservado entre a chegada e o regresso às motas.
                       </p>
                     ) : (
-                      <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-                        {(selectedWaypoint.sub_itinerary || []).map((st, idx) => (
+                      <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                        {(selectedWaypoint.sub_itinerary || []).length > 1 && (
+                          <div className="text-[10px] flex items-center gap-1 px-0.5" style={{ color: 'var(--muted)' }}>
+                            <span>↕️ Arrasta o número do talão para reordenar o circuito a pé</span>
+                          </div>
+                        )}
+                        {(selectedWaypoint.sub_itinerary || []).map((st, idx) => {
+                          const isBeingDragged = draggedWalkStopIdx === idx;
+                          const isDropTarget = dragOverWalkStopIdx === idx && draggedWalkStopIdx !== null && draggedWalkStopIdx !== idx;
+                          return (
                           <div
                             key={st.id}
-                            className="p-2 rounded-lg border space-y-1.5 text-xs"
-                            style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              if (draggedWalkStopIdx !== null && dragOverWalkStopIdx !== idx) {
+                                setDragOverWalkStopIdx(idx);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              if (draggedWalkStopIdx !== null && draggedWalkStopIdx !== idx) {
+                                reorderWalkStops(selectedWaypoint.id, draggedWalkStopIdx, idx);
+                              }
+                              setDraggedWalkStopIdx(null);
+                              setDragOverWalkStopIdx(null);
+                            }}
+                            className="p-2 rounded-lg border space-y-1.5 text-xs transition-all"
+                            style={{
+                              background: 'var(--surface)',
+                              borderColor: isDropTarget ? 'var(--accent-bright)' : 'var(--line)',
+                              borderWidth: isDropTarget ? '2px' : '1px',
+                              opacity: isBeingDragged ? 0.45 : 1,
+                              boxShadow: isDropTarget ? '0 0 0 2px rgba(107, 165, 216, 0.25)' : undefined,
+                            }}
                           >
                             <div className="flex items-center gap-1.5">
                               <span
-                                className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold text-white shrink-0"
+                                draggable
+                                onDragStart={(e) => {
+                                  setDraggedWalkStopIdx(idx);
+                                  e.dataTransfer.effectAllowed = 'move';
+                                  e.dataTransfer.setData('text/plain', String(idx));
+                                }}
+                                onDragEnd={() => {
+                                  setDraggedWalkStopIdx(null);
+                                  setDragOverWalkStopIdx(null);
+                                }}
+                                title="Arrasta este talão para alterar a ordem da visita"
+                                className="px-1.5 h-6 rounded-md flex items-center justify-center gap-0.5 text-[10px] font-bold text-white shrink-0 cursor-grab active:cursor-grabbing select-none shadow-sm hover:brightness-110"
                                 style={{ background: (WALK_STOP_TYPES[st.type] || WALK_STOP_TYPES.monument).color }}
                               >
-                                {idx + 1}
+                                <span className="opacity-75 text-[9px] leading-none">⋮⋮</span>
+                                <span>{idx + 1}</span>
                               </span>
                               <input
                                 type="time"
@@ -2595,7 +2651,8 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               className="df-input w-full px-2 py-1 text-[11px]"
                             />
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
 
