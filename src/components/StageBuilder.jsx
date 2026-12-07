@@ -1,0 +1,2677 @@
+import React, { useState, useEffect, useRef } from 'react';
+import L from 'leaflet';
+import JSZip from 'jszip';
+import { getSupabaseClient } from '../lib/supabase';
+import {
+  formatMinutesToHoursAndMinutes,
+  computeDurationMinutes,
+  recalculateStageTimeline,
+  detectTimezoneOffsetMinutes,
+  resolveWaypointTimezoneOffset,
+} from '../utils/timelineUtils';
+
+const DEFAULT_WAYPOINT_CATEGORIES = {
+  moto_parking: { label: 'Estacionamento / Visita a Pé', shortLabel: 'Estac. / A Pé', color: '#059669', icon: '🅿️', isCustom: false },
+  fuel: { label: 'Combustível', shortLabel: 'Combustível', color: '#2B5B84', icon: '⛽', isCustom: false },
+  restaurant: { label: 'Restaurante / Almoço', shortLabel: 'Restaurante', color: '#d97706', icon: '🍽️', isCustom: false },
+  coffee_stop: { label: 'Paragem / Café', shortLabel: 'Café', color: '#0d9488', icon: '☕', isCustom: false },
+  toll: { label: 'Portagem / Scut', shortLabel: 'Portagem', color: '#b45309', icon: '🛣️', isCustom: false },
+  workshop: { label: 'Oficina / Pneus', shortLabel: 'Oficina', color: '#991b1b', icon: '🔧', isCustom: false },
+  hotel: { label: 'Hotel / Pernoita', shortLabel: 'Hotel', color: '#6d28d9', icon: '🏨', isCustom: false },
+  viewpoint: { label: 'Miradouro', shortLabel: 'Miradouro', color: '#4f46e5', icon: '📷', isCustom: false },
+  zbe_warning: { label: 'Alerta ZBE / Radar', shortLabel: 'Alerta ZBE', color: '#dc2626', icon: '⚠️', isCustom: false },
+  meeting_point: { label: 'Encontro / Referência', shortLabel: 'Encontro', color: '#475569', icon: '📍', isCustom: false },
+};
+
+const QUICK_EMOJI_CHOICES = [
+  '📍', '⛽', '🅿️', '🍽️', '☕', '🏨', '📷', '⚠️', '🛣️', '🔧',
+  '🏛️', '🏰', '⛰️', '🌊', '🏖️', '🌉', '🛒', '🏥', '🚔', '📸',
+  '🏁', '🧭', '🏕️', '🍷', '🥐', '🔋', '🚦', '🛂', '⛴️', '🌲',
+];
+
+const QUICK_COLOR_CHOICES = [
+  '#2B5B84', '#059669', '#d97706', '#0d9488', '#7c3aed',
+  '#dc2626', '#4f46e5', '#db2777', '#0284c7', '#475569',
+];
+
+const STORAGE_CATEGORIES_KEY = 'ma_custom_waypoint_categories_v1';
+
+function loadWaypointCategories() {
+  try {
+    const raw = localStorage.getItem(STORAGE_CATEGORIES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  return { ...DEFAULT_WAYPOINT_CATEGORIES };
+}
+
+const WALK_STOP_TYPES = {
+  monument: { label: 'Monumento / Ficha', icon: '🏛️', color: '#7c3aed' },
+  restaurant: { label: 'Restaurante (Reserva)', icon: '🍽️', color: '#d97706' },
+  viewpoint: { label: 'Miradouro / Passeio', icon: '📷', color: '#0284c7' },
+  coffee: { label: 'Café / Esplanada', icon: '☕', color: '#0d9488' },
+  return_moto: { label: 'Regresso às Motas', icon: '🏍️', color: '#059669' },
+};
+
+const MULTI_STAGE_PALETTE = [
+  '#1E466E',
+  '#059669',
+  '#D97706',
+  '#7C3AED',
+  '#DC2626',
+  '#0284C7',
+  '#DB2777',
+  '#4F46E5',
+  '#0D9488',
+  '#EA580C',
+];
+
+function haversineKm([lat1, lon1], [lat2, lon2]) {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+function computeTotalRouteKm(coords) {
+  if (!Array.isArray(coords) || coords.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < coords.length; i++) {
+    total += haversineKm(coords[i - 1], coords[i]);
+  }
+  return Math.round(total * 10) / 10;
+}
+
+function computeKmFromStart(coords, lat, lon) {
+  if (!Array.isArray(coords) || coords.length === 0) return 0;
+
+  let minDist = Infinity;
+  let closestIdx = 0;
+  coords.forEach((pt, idx) => {
+    const d = haversineKm(pt, [lat, lon]);
+    if (d < minDist) {
+      minDist = d;
+      closestIdx = idx;
+    }
+  });
+
+  let kmFromStart = 0;
+  for (let i = 1; i <= closestIdx; i++) {
+    kmFromStart += haversineKm(coords[i - 1], coords[i]);
+  }
+  return Math.round(kmFromStart * 10) / 10;
+}
+
+
+
+function parseKmlString(kmlText) {
+  const xml = new DOMParser().parseFromString(kmlText, 'text/xml');
+  const coordsNodes = Array.from(xml.querySelectorAll('LineString coordinates'));
+  const routePoints = [];
+
+  coordsNodes.forEach((node) => {
+    const pairs = node.textContent.trim().split(/\s+/);
+    pairs.forEach((pair) => {
+      const parts = pair.split(',');
+      if (parts.length >= 2) {
+        const lon = parseFloat(parts[0]);
+        const lat = parseFloat(parts[1]);
+        if (!isNaN(lat) && !isNaN(lon)) {
+          routePoints.push([lat, lon]);
+        }
+      }
+    });
+  });
+
+  const placemarks = Array.from(xml.querySelectorAll('Placemark'));
+  const extractedPins = [];
+  placemarks.forEach((pm) => {
+    const pointNode = pm.querySelector('Point coordinates');
+    if (pointNode) {
+      const name = pm.querySelector('name')?.textContent?.trim() || 'Ponto KMZ';
+      const desc = pm.querySelector('description')?.textContent?.trim() || '';
+      const parts = pointNode.textContent.trim().split(',');
+      if (parts.length >= 2) {
+        const lon = parseFloat(parts[0]);
+        const lat = parseFloat(parts[1]);
+        if (!isNaN(lat) && !isNaN(lon)) {
+          extractedPins.push({
+            name,
+            notes: desc.replace(/<[^>]*>?/gm, '').slice(0, 120),
+            latitude: lat,
+            longitude: lon,
+          });
+        }
+      }
+    }
+  });
+
+  return { routePoints, extractedPins };
+}
+
+export default function StageBuilder({ tripId, onDataChanged }) {
+  const supabase = getSupabaseClient();
+  const mapRef = useRef(null);
+  const mapInstance = useRef(null);
+  const layerGroup = useRef(null);
+  const markersByIdRef = useRef({});
+  const wpItemRefs = useRef({});
+  const skipFitBoundsOnceRef = useRef(false);
+
+  const [waypointCategories, setWaypointCategories] = useState(() => loadWaypointCategories());
+  const waypointCategoriesRef = useRef(waypointCategories);
+
+  const [isMarkerBarExpanded, setIsMarkerBarExpanded] = useState(false);
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [newCatForm, setNewCatForm] = useState({
+    label: '',
+    icon: '📍',
+    color: '#2B5B84',
+  });
+
+  const [activeTool, setActiveTool] = useState(() => {
+    const cats = loadWaypointCategories();
+    return Object.keys(cats)[0] || 'moto_parking';
+  });
+  const activeToolRef = useRef(activeTool);
+
+  // Tracado ativo (pode conter desvios OSRM) + Tracado base original persistido na BD
+  const [routeCoords, setRouteCoords] = useState([]);
+  const routeCoordsRef = useRef([]);
+  const [baseRouteCoords, setBaseRouteCoords] = useState([]);
+
+  // Pilha de snapshots para o botao "Desfazer alteracao de rota"
+  const [routeHistory, setRouteHistory] = useState([]);
+
+  const [waypoints, setWaypoints] = useState([]);
+  const [selectedWaypointId, setSelectedWaypointId] = useState(null);
+  const selectedWaypointIdRef = useRef(null);
+
+  const [mapClickTarget, setMapClickTarget] = useState('moto');
+  const mapClickTargetRef = useRef('moto');
+
+  const [recalculatingRoute, setRecalculatingRoute] = useState(false);
+  const [autoRecalcOnToggle, setAutoRecalcOnToggle] = useState(true);
+
+  const [tripPois, setTripPois] = useState([]);
+  const [savedStages, setSavedStages] = useState([]);
+  const [editingStageId, setEditingStageId] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [loadingEdit, setLoadingEdit] = useState(false);
+  const [statusMsg, setStatusMsg] = useState(null);
+
+  const [mapViewMode, setMapViewMode] = useState('single');
+  const [showBuilderCard, setShowBuilderCard] = useState(true);
+  const [showSavedListCard, setShowSavedListCard] = useState(true);
+  const [stageDepartureTime, setStageDepartureTime] = useState('08:30');
+  const [legDurationsMinutes, setLegDurationsMinutes] = useState(null);
+
+  const [form, setForm] = useState({
+    day_number: 1,
+    stage_date: '',
+    title: '',
+    origin_name: '',
+    destination_name: '',
+    estimated_distance_km: 0,
+    estimated_duration_minutes: 0,
+    traffic_zbe_alerts: '',
+  });
+
+  useEffect(() => {
+    waypointCategoriesRef.current = waypointCategories;
+    try {
+      localStorage.setItem(STORAGE_CATEGORIES_KEY, JSON.stringify(waypointCategories));
+    } catch (e) {}
+  }, [waypointCategories]);
+
+  useEffect(() => {
+    activeToolRef.current = activeTool;
+  }, [activeTool]);
+
+  useEffect(() => {
+    routeCoordsRef.current = routeCoords;
+  }, [routeCoords]);
+
+  useEffect(() => {
+    selectedWaypointIdRef.current = selectedWaypointId;
+    if (!selectedWaypointId) {
+      setMapClickTarget('moto');
+    }
+  }, [selectedWaypointId]);
+
+  useEffect(() => {
+    mapClickTargetRef.current = mapClickTarget;
+  }, [mapClickTarget]);
+
+  useEffect(() => {
+    if (tripId) {
+      cancelEditing(false);
+      loadSavedStages();
+      loadTripPois();
+    }
+  }, [tripId]);
+
+  function pushRouteSnapshot(
+    customRoute = routeCoords,
+    customWps = waypoints,
+    customKm = form.estimated_distance_km,
+    customDur = form.estimated_duration_minutes
+  ) {
+    setRouteHistory((prev) => [
+      ...prev.slice(-14),
+      {
+        routeCoords: JSON.parse(JSON.stringify(customRoute)),
+        waypoints: JSON.parse(JSON.stringify(customWps)),
+        estimated_distance_km: customKm,
+        estimated_duration_minutes: customDur,
+      },
+    ]);
+  }
+
+  function handleUndoRouteChange() {
+    if (routeHistory.length === 0) return;
+    const previous = routeHistory[routeHistory.length - 1];
+    setRouteHistory((prev) => prev.slice(0, -1));
+
+    skipFitBoundsOnceRef.current = true;
+    setRouteCoords(previous.routeCoords);
+    setWaypoints(previous.waypoints);
+    setForm((prev) => ({
+      ...prev,
+      estimated_distance_km: previous.estimated_distance_km,
+      estimated_duration_minutes: previous.estimated_duration_minutes,
+    }));
+    setStatusMsg({
+      type: 'success',
+      text: 'Alteração de rota desfeita (estado anterior reposto).',
+    });
+  }
+
+  function getCategoryMeta(typeKey) {
+    const cats = waypointCategoriesRef.current;
+    return (
+      cats[typeKey] ||
+      DEFAULT_WAYPOINT_CATEGORIES[typeKey] || {
+        label: typeKey || 'Ponto',
+        shortLabel: typeKey || 'Ponto',
+        color: '#475569',
+        icon: '📍',
+      }
+    );
+  }
+
+  function handleAddCategory(e) {
+    e.preventDefault();
+    const cleanLabel = newCatForm.label.trim();
+    if (!cleanLabel) return;
+
+    const slugBase = cleanLabel
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    const key = `${slugBase || 'cat'}_${Date.now().toString(36).slice(-4)}`;
+
+    const updated = {
+      ...waypointCategories,
+      [key]: {
+        label: cleanLabel,
+        shortLabel: cleanLabel.length > 15 ? cleanLabel.slice(0, 14) + '…' : cleanLabel,
+        icon: newCatForm.icon || '📍',
+        color: newCatForm.color || '#2B5B84',
+        isCustom: true,
+      },
+    };
+    setWaypointCategories(updated);
+    setActiveTool(key);
+    setMapClickTarget('moto');
+    setNewCatForm({ label: '', icon: '📍', color: '#2B5B84' });
+  }
+
+  function handleDeleteCategory(keyToRemove) {
+    const keys = Object.keys(waypointCategories);
+    if (keys.length <= 1) {
+      return alert('Tem de existir pelo menos uma categoria ativa.');
+    }
+    const catName = waypointCategories[keyToRemove]?.label || keyToRemove;
+    if (!confirm(`Apagar a categoria "${catName}" da barra de ferramentas?`)) return;
+
+    const updated = { ...waypointCategories };
+    delete updated[keyToRemove];
+    setWaypointCategories(updated);
+
+    if (activeTool === keyToRemove) {
+      setActiveTool(Object.keys(updated)[0]);
+    }
+  }
+
+  function handleRestoreDefaultCategories() {
+    if (!confirm('Repor todas as categorias predefinidas originais?')) return;
+    setWaypointCategories({ ...DEFAULT_WAYPOINT_CATEGORIES });
+    setActiveTool('moto_parking');
+  }
+
+  async function geocodePlaceName(placeName) {
+    if (!placeName || !placeName.trim()) return null;
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+        placeName.trim()
+      )}`;
+      const res = await fetch(url, {
+        headers: { 'Accept-Language': 'pt-PT,pt,es,en' },
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) {
+        return [parseFloat(data[0].lat), parseFloat(data[0].lon)];
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  // Recalcula o percurso por estrada (OSRM) a partir do tracado base original passando apenas pelos pontos com is_via_point = true
+  async function recalculateRoadWithViaPoints(currentWaypointsList = waypoints, saveSnapshotBefore = true) {
+    const viaWps = [...currentWaypointsList]
+      .filter((w) => Boolean(w.is_via_point))
+      .sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
+
+    // Se ja nao restar nenhum ponto obrigatorio e existir o tracado base original GPX/KMZ, repoe-o diretamente!
+    if (viaWps.length === 0 && baseRouteCoords.length >= 2) {
+      if (saveSnapshotBefore) {
+        pushRouteSnapshot(routeCoords, waypoints, form.estimated_distance_km, form.estimated_duration_minutes);
+      }
+      const restoredKm = computeTotalRouteKm(baseRouteCoords);
+      const restoredDur = Math.round((restoredKm / 68) * 60);
+      skipFitBoundsOnceRef.current = true;
+      setRouteCoords(baseRouteCoords);
+      setForm((prev) => ({
+        ...prev,
+        estimated_distance_km: restoredKm,
+        estimated_duration_minutes: restoredDur,
+      }));
+      setWaypoints(
+        currentWaypointsList
+          .map((w) => ({
+            ...w,
+            km_from_start: computeKmFromStart(baseRouteCoords, w.latitude, w.longitude),
+          }))
+          .sort((a, b) => a.km_from_start - b.km_from_start)
+      );
+      setStatusMsg({
+        type: 'success',
+        text: `Sem pontos obrigatórios ativos: traçado base original reposto (${restoredKm} km).`,
+      });
+      return;
+    }
+
+    let startPt = null;
+    let endPt = null;
+
+    const referenceLine = baseRouteCoords.length >= 2 ? baseRouteCoords : routeCoords;
+    if (referenceLine.length >= 2) {
+      startPt = referenceLine[0];
+      endPt = referenceLine[referenceLine.length - 1];
+    } else {
+      setRecalculatingRoute(true);
+      setStatusMsg({ type: 'info', text: 'A localizar partida e chegada para calcular percurso...' });
+      startPt = await geocodePlaceName(form.origin_name);
+      endPt = await geocodePlaceName(form.destination_name);
+    }
+
+    if (!startPt || !endPt) {
+      setRecalculatingRoute(false);
+      setStatusMsg({
+        type: 'error',
+        text: 'Importa um GPX/KMZ ou preenche Partida e Chegada válidas antes de recalcular o traçado.',
+      });
+      return;
+    }
+
+    const orderedPoints = [
+      startPt,
+      ...viaWps.map((w) => [w.latitude, w.longitude]),
+      endPt,
+    ];
+
+    const coordString = orderedPoints
+      .map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)}`)
+      .join(';');
+
+    setRecalculatingRoute(true);
+    setStatusMsg(null);
+
+    try {
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordString}?overview=full&geometries=geojson`;
+      const response = await fetch(osrmUrl);
+      if (!response.ok) {
+        throw new Error(`Servidor de rotas respondeu com erro (${response.status})`);
+      }
+      const data = await response.json();
+      if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) {
+        throw new Error('Não foi possível encontrar estrada entre os pontos selecionados.');
+      }
+
+      if (saveSnapshotBefore) {
+        pushRouteSnapshot(routeCoords, waypoints, form.estimated_distance_km, form.estimated_duration_minutes);
+      }
+
+      const bestRoute = data.routes[0];
+      const rawCoords = bestRoute.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+      const step = Math.max(1, Math.floor(rawCoords.length / 550));
+      const simplified = rawCoords.filter((_, i) => i % step === 0 || i === rawCoords.length - 1);
+
+      const newKm = Math.round((bestRoute.distance / 1000) * 10) / 10;
+      const newMinutes = Math.round(bestRoute.duration / 60);
+      const osrmLegsMins = Array.isArray(bestRoute.legs)
+        ? bestRoute.legs.map((leg) => Math.round((leg.duration || 0) / 60))
+        : null;
+
+      skipFitBoundsOnceRef.current = true;
+      setRouteCoords(simplified);
+      setLegDurationsMinutes(osrmLegsMins);
+      setForm((prev) => ({
+        ...prev,
+        estimated_distance_km: newKm,
+        estimated_duration_minutes: newMinutes,
+      }));
+
+      setWaypoints(
+        currentWaypointsList
+          .map((w) => ({
+            ...w,
+            km_from_start: computeKmFromStart(simplified, w.latitude, w.longitude),
+          }))
+          .sort((a, b) => a.km_from_start - b.km_from_start)
+      );
+
+      setStatusMsg({
+        type: 'success',
+        text:
+          viaWps.length > 0
+            ? `Traçado recalculado passando por ${viaWps.length} ponto(s) obrigatório(s): ${newKm} km (${Math.floor(
+                newMinutes / 60
+              )}h ${newMinutes % 60}m).`
+            : `Traçado direto recalculado (sem desvios): ${newKm} km (${Math.floor(newMinutes / 60)}h ${
+                newMinutes % 60
+              }m).`,
+      });
+    } catch (err) {
+      setStatusMsg({
+        type: 'error',
+        text: `Erro ao recalcular estrada: ${err.message}`,
+      });
+    } finally {
+      setRecalculatingRoute(false);
+    }
+  }
+
+  function handleRestoreOriginalRoute() {
+    if (baseRouteCoords.length === 0) return;
+    pushRouteSnapshot(routeCoords, waypoints, form.estimated_distance_km, form.estimated_duration_minutes);
+
+    const roundedKm = computeTotalRouteKm(baseRouteCoords);
+    skipFitBoundsOnceRef.current = true;
+    setRouteCoords(baseRouteCoords);
+    setLegDurationsMinutes(null);
+    setForm((prev) => ({
+      ...prev,
+      estimated_distance_km: roundedKm,
+      estimated_duration_minutes: Math.round((roundedKm / 68) * 60),
+    }));
+    setWaypoints((prev) =>
+      prev
+        .map((w) => ({
+          ...w,
+          is_via_point: false,
+          km_from_start: computeKmFromStart(baseRouteCoords, w.latitude, w.longitude),
+        }))
+        .sort((a, b) => a.km_from_start - b.km_from_start)
+    );
+    setStatusMsg({ type: 'success', text: `Traçado base original reposto (${roundedKm} km).` });
+  }
+
+  function handleToggleViaPoint(wpId, nextVal) {
+    skipFitBoundsOnceRef.current = true;
+    const prevSnapshot = {
+      routeCoords,
+      waypoints,
+      km: form.estimated_distance_km,
+      dur: form.estimated_duration_minutes,
+    };
+
+    const updatedList = waypoints.map((w) => (w.id === wpId ? { ...w, is_via_point: nextVal } : w));
+    setWaypoints(updatedList);
+
+    if (autoRecalcOnToggle && (baseRouteCoords.length >= 2 || routeCoords.length >= 2 || (form.origin_name && form.destination_name))) {
+      pushRouteSnapshot(prevSnapshot.routeCoords, prevSnapshot.waypoints, prevSnapshot.km, prevSnapshot.dur);
+      recalculateRoadWithViaPoints(updatedList, false);
+    }
+  }
+
+  async function loadTripPois() {
+    const { data } = await supabase
+      .from('pois')
+      .select('id, name, city, latitude, longitude, scheduled_time')
+      .eq('trip_id', tripId)
+      .order('name', { ascending: true });
+    setTripPois(data || []);
+  }
+
+  async function loadSavedStages() {
+    const { data, error } = await supabase
+      .from('stages')
+      .select('*')
+      .eq('trip_id', tripId)
+      .order('day_number', { ascending: true });
+
+    if (!error && data) {
+      setSavedStages(data);
+      if (!editingStageId) {
+        setForm((prev) => ({
+          ...prev,
+          day_number: data.length > 0 ? Math.max(...data.map((s) => s.day_number)) + 1 : 1,
+        }));
+      }
+    }
+  }
+
+  function handleSelectWaypoint(wp, { zoomMap = true, scrollList = true } = {}) {
+    setSelectedWaypointId(wp.id);
+
+    if (zoomMap && mapInstance.current) {
+      if (mapViewMode !== 'single') {
+        skipFitBoundsOnceRef.current = true;
+        setMapViewMode('single');
+      }
+      const hasWalkStops = Array.isArray(wp.sub_itinerary) && wp.sub_itinerary.length > 0;
+      const targetZoom = Math.max(mapInstance.current.getZoom(), hasWalkStops ? 16 : 15);
+      mapInstance.current.flyTo([wp.latitude, wp.longitude], targetZoom, {
+        animate: true,
+        duration: 0.75,
+      });
+      setTimeout(() => {
+        const marker = markersByIdRef.current[wp.id];
+        if (marker) marker.openPopup();
+      }, 220);
+    }
+
+    if (scrollList) {
+      setTimeout(() => {
+        const rowEl = wpItemRefs.current[wp.id];
+        if (rowEl && typeof rowEl.scrollIntoView === 'function') {
+          rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }, 60);
+    }
+  }
+
+  function handleDragWaypointEnd(wpId, newLatLng) {
+    const coords = routeCoordsRef.current;
+    const updatedKm = computeKmFromStart(coords, newLatLng.lat, newLatLng.lng);
+
+    const prevSnapshot = {
+      routeCoords,
+      waypoints,
+      km: form.estimated_distance_km,
+      dur: form.estimated_duration_minutes,
+    };
+
+    skipFitBoundsOnceRef.current = true;
+    setSelectedWaypointId(wpId);
+    const updatedList = waypoints
+      .map((w) =>
+        w.id === wpId
+          ? {
+              ...w,
+              latitude: newLatLng.lat,
+              longitude: newLatLng.lng,
+              km_from_start: updatedKm,
+              detected_tz_offset_minutes: detectTimezoneOffsetMinutes(newLatLng.lat, newLatLng.lng),
+            }
+          : w
+      )
+      .sort((a, b) => a.km_from_start - b.km_from_start);
+
+    setWaypoints(updatedList);
+
+    const draggedWp = updatedList.find((w) => w.id === wpId);
+    if (draggedWp?.is_via_point && autoRecalcOnToggle) {
+      pushRouteSnapshot(prevSnapshot.routeCoords, prevSnapshot.waypoints, prevSnapshot.km, prevSnapshot.dur);
+      recalculateRoadWithViaPoints(updatedList, false);
+    }
+
+    setTimeout(() => {
+      const rowEl = wpItemRefs.current[wpId];
+      if (rowEl && typeof rowEl.scrollIntoView === 'function') {
+        rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 80);
+  }
+
+  function handleFitEntireStage() {
+    if (!mapInstance.current) return;
+    setSelectedWaypointId(null);
+    setMapClickTarget('moto');
+    if (routeCoords.length > 0) {
+      const bounds = L.latLngBounds(routeCoords);
+      mapInstance.current.fitBounds(bounds, { padding: [30, 30] });
+    } else if (waypoints.length > 0) {
+      const bounds = L.latLngBounds(waypoints.map((w) => [w.latitude, w.longitude]));
+      mapInstance.current.fitBounds(bounds, { padding: [40, 40] });
+    }
+  }
+
+  function addWalkStopToWaypoint(wpId, customStop = null) {
+    skipFitBoundsOnceRef.current = true;
+    setWaypoints((prev) =>
+      prev.map((w) => {
+        if (w.id !== wpId) return w;
+        const currentList = Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [];
+        const defaultTime =
+          currentList.length === 0
+            ? w.arrival_time || '12:15'
+            : currentList[currentList.length - 1].time || w.arrival_time || '13:00';
+
+        const newStop = customStop || {
+          id: crypto.randomUUID(),
+          time: defaultTime,
+          type: 'monument',
+          title: `Visita #${currentList.length + 1}`,
+          poi_id: '',
+          reservation_ref: '',
+          notes: '',
+          latitude: w.latitude + 0.0006 * (currentList.length + 1),
+          longitude: w.longitude + 0.0006 * (currentList.length + 1),
+        };
+
+        return {
+          ...w,
+          sub_itinerary: [...currentList, newStop].sort((a, b) => (a.time || '').localeCompare(b.time || '')),
+        };
+      })
+    );
+  }
+
+  function updateWalkStop(wpId, stopId, patch) {
+    skipFitBoundsOnceRef.current = true;
+    setWaypoints((prev) =>
+      prev.map((w) => {
+        if (w.id !== wpId) return w;
+        const updated = (w.sub_itinerary || []).map((s) => (s.id === stopId ? { ...s, ...patch } : s));
+        if (patch.time !== undefined) {
+          updated.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+        }
+        return { ...w, sub_itinerary: updated };
+      })
+    );
+  }
+
+  function removeWalkStop(wpId, stopId) {
+    skipFitBoundsOnceRef.current = true;
+    setWaypoints((prev) =>
+      prev.map((w) => {
+        if (w.id !== wpId) return w;
+        return {
+          ...w,
+          sub_itinerary: (w.sub_itinerary || []).filter((s) => s.id !== stopId),
+        };
+      })
+    );
+  }
+
+  function importPoiIntoWalkStop(wpId, poiId) {
+    const poi = tripPois.find((p) => p.id === poiId);
+    if (!poi) return;
+    addWalkStopToWaypoint(wpId, {
+      id: crypto.randomUUID(),
+      time: poi.scheduled_time ? poi.scheduled_time.slice(0, 5) : '12:15',
+      type: 'monument',
+      title: poi.name,
+      poi_id: poi.id,
+      reservation_ref: '',
+      notes: poi.city || '',
+      latitude: poi.latitude || null,
+      longitude: poi.longitude || null,
+    });
+  }
+
+  useEffect(() => {
+    if (mapInstance.current || !mapRef.current) return;
+    const map = L.map(mapRef.current).setView([38.75, -8.5], 6);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map);
+    layerGroup.current = L.layerGroup().addTo(map);
+
+    map.on('click', (e) => {
+      if (mapClickTargetRef.current === 'walk' && selectedWaypointIdRef.current) {
+        const targetWpId = selectedWaypointIdRef.current;
+        skipFitBoundsOnceRef.current = true;
+        setWaypoints((prev) =>
+          prev.map((w) => {
+            if (w.id !== targetWpId) return w;
+            const currentList = Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [];
+            const newStop = {
+              id: crypto.randomUUID(),
+              time: w.arrival_time || '12:15',
+              type: 'monument',
+              title: `Local a pé #${currentList.length + 1}`,
+              poi_id: '',
+              reservation_ref: '',
+              notes: '',
+              latitude: e.latlng.lat,
+              longitude: e.latlng.lng,
+            };
+            return {
+              ...w,
+              sub_itinerary: [...currentList, newStop].sort((a, b) => (a.time || '').localeCompare(b.time || '')),
+            };
+          })
+        );
+        return;
+      }
+
+      const tool = activeToolRef.current;
+      const coords = routeCoordsRef.current;
+      const kmFromStart = computeKmFromStart(coords, e.latlng.lat, e.latlng.lng);
+      const cfg = getCategoryMeta(tool);
+
+      const newId = crypto.randomUUID();
+      skipFitBoundsOnceRef.current = true;
+      setSelectedWaypointId(newId);
+      setWaypoints((prev) =>
+        [
+          ...prev,
+          {
+            id: newId,
+            name:
+              tool === 'moto_parking'
+                ? `Estacionamento Motas #${prev.length + 1}`
+                : `${cfg.shortLabel} #${prev.length + 1}`,
+            waypoint_type: tool,
+            latitude: e.latlng.lat,
+            longitude: e.latlng.lng,
+            km_from_start: kmFromStart,
+            arrival_time: tool === 'moto_parking' ? '12:00' : '',
+            departure_time: tool === 'moto_parking' ? '15:00' : '',
+            stop_duration_minutes:
+              tool === 'moto_parking'
+                ? 120
+                : tool === 'restaurant'
+                ? 75
+                : tool === 'fuel' || tool === 'coffee_stop'
+                ? 20
+                : tool === 'viewpoint'
+                ? 15
+                : 0,
+            is_via_point: false,
+            tz_mode: 'auto',
+            detected_tz_offset_minutes: detectTimezoneOffsetMinutes(e.latlng.lat, e.latlng.lng),
+            manual_tz_offset_minutes: detectTimezoneOffsetMinutes(e.latlng.lat, e.latlng.lng),
+            sub_itinerary: [],
+            notes: '',
+          },
+        ].sort((a, b) => a.km_from_start - b.km_from_start)
+      );
+    });
+
+    mapInstance.current = map;
+
+    const ro = new ResizeObserver(() => {
+      if (mapInstance.current) mapInstance.current.invalidateSize();
+    });
+    ro.observe(mapRef.current);
+    return () => ro.disconnect();
+  }, [showBuilderCard]);
+
+  useEffect(() => {
+    if (!layerGroup.current || !mapInstance.current) return;
+    layerGroup.current.clearLayers();
+    markersByIdRef.current = {};
+
+    if (mapViewMode === 'all') {
+      const allBounds = [];
+
+      savedStages.forEach((st, idx) => {
+        const isEditedCurrently = st.id === editingStageId;
+        const pts = isEditedCurrently && routeCoords.length > 0
+          ? routeCoords
+          : Array.isArray(st.route_geometry)
+          ? st.route_geometry
+          : [];
+
+        if (pts.length > 0) {
+          const color = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
+          L.polyline(pts, { color: '#FFFFFF', weight: 7, opacity: 0.75 }).addTo(layerGroup.current);
+          L.polyline(pts, { color, weight: 4.5, opacity: 0.95 })
+            .bindPopup(
+              `<b>Dia ${st.day_number}: ${st.title}</b><br>${st.origin_name} → ${st.destination_name}<br>${st.estimated_distance_km} km`
+            )
+            .addTo(layerGroup.current);
+
+          pts.forEach((p) => allBounds.push(p));
+
+          const startPt = pts[0];
+          const dayIcon = L.divIcon({
+            className: '',
+            html: `<div class="stage-day-badge" style="border-color:${color}">Dia ${st.day_number}</div>`,
+            iconSize: [48, 22],
+            iconAnchor: [24, 11],
+          });
+          L.marker(startPt, { icon: dayIcon })
+            .bindPopup(`<b>Dia ${st.day_number}: ${st.title}</b><br>Partida: ${st.origin_name}`)
+            .addTo(layerGroup.current);
+
+          if (idx === savedStages.length - 1) {
+            const endPt = pts[pts.length - 1];
+            const endIcon = L.divIcon({
+              className: '',
+              html: `<div class="stage-day-badge" style="background:#059669;border-color:#ffffff">🏁 Fim</div>`,
+              iconSize: [52, 22],
+              iconAnchor: [26, 11],
+            });
+            L.marker(endPt, { icon: endIcon })
+              .bindPopup(`<b>Destino Final:</b> ${st.destination_name}`)
+              .addTo(layerGroup.current);
+          }
+        }
+      });
+
+      if (!editingStageId && routeCoords.length > 0) {
+        L.polyline(routeCoords, { color: '#1E466E', weight: 4.5, dashArray: '8, 8', opacity: 0.9 })
+          .bindPopup('<b>Nova etapa (por guardar)</b>')
+          .addTo(layerGroup.current);
+        routeCoords.forEach((p) => allBounds.push(p));
+      }
+
+      if (allBounds.length > 0) {
+        mapInstance.current.fitBounds(allBounds, { padding: [35, 35] });
+      }
+      return;
+    }
+
+    if (routeCoords.length > 0) {
+      L.polyline(routeCoords, { color: '#C5CCD4', weight: 8, opacity: 0.8 }).addTo(layerGroup.current);
+      const poly = L.polyline(routeCoords, { color: '#1E466E', weight: 5, opacity: 0.95 }).addTo(layerGroup.current);
+      if (!skipFitBoundsOnceRef.current) {
+        mapInstance.current.fitBounds(poly.getBounds(), { padding: [30, 30] });
+      }
+    }
+    skipFitBoundsOnceRef.current = false;
+
+    waypoints.forEach((wp) => {
+      const cfg = getCategoryMeta(wp.waypoint_type);
+      const isSelected = wp.id === selectedWaypointId;
+      const isVia = Boolean(wp.is_via_point);
+      const size = isSelected ? 34 : 28;
+      const anchor = size / 2;
+      const walkStops = Array.isArray(wp.sub_itinerary) ? wp.sub_itinerary : [];
+
+      const timeRangeLabel =
+        wp.arrival_time || wp.departure_time
+          ? `<br><span style="color:#059669;font-weight:700">🕒 ${wp.arrival_time || '--:--'} → ${wp.departure_time || '--:--'}</span>`
+          : '';
+      const walkCountLabel =
+        walkStops.length > 0 ? `<br>🚶 ${walkStops.length} paragem(ns) a pé` : '';
+      const viaBadgePopup = isVia
+        ? `<br><span style="color:#2563eb;font-weight:700">🛣️ Passagem obrigatória na rota</span>`
+        : `<br><span style="opacity:0.75">📌 Apenas marcador (sem desvio)</span>`;
+
+      const viaCornerDot = isVia
+        ? `<span style="position:absolute;top:-4px;right:-4px;width:12px;height:12px;border-radius:999px;background:#2563eb;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,0.5)" title="Incluído no recálculo do traçado"></span>`
+        : '';
+
+      const icon = L.divIcon({
+        className: '',
+        html: `<div class="${isSelected ? 'wp-pin-selected' : ''}" style="position:relative;background:${cfg.color};width:${size}px;height:${size}px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 16 : 14}px;border:2px solid #FFFFFF;box-shadow:0 2px 6px rgba(0,0,0,0.45);cursor:grab;">${cfg.icon}${viaCornerDot}</div>`,
+        iconSize: [size, size],
+        iconAnchor: [anchor, anchor],
+      });
+
+      const marker = L.marker([wp.latitude, wp.longitude], {
+        icon,
+        draggable: true,
+        autoPan: true,
+        zIndexOffset: isSelected ? 1000 : isVia ? 500 : 0,
+      })
+        .bindPopup(`<b>${wp.name}</b><br><span style="font-size:11px;opacity:0.8">${cfg.label}</span><br>km ${wp.km_from_start}${viaBadgePopup}${timeRangeLabel}${walkCountLabel}`)
+        .on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          skipFitBoundsOnceRef.current = true;
+          handleSelectWaypoint(wp, { zoomMap: false, scrollList: true });
+        })
+        .on('dragstart', () => {
+          skipFitBoundsOnceRef.current = true;
+          setSelectedWaypointId(wp.id);
+        })
+        .on('drag', (e) => {
+          const pos = e.target.getLatLng();
+          const liveKm = computeKmFromStart(routeCoordsRef.current, pos.lat, pos.lng);
+          e.target.setPopupContent(`<b>${wp.name}</b><br>km ${liveKm}`);
+          if (!e.target.isPopupOpen()) e.target.openPopup();
+        })
+        .on('dragend', (e) => {
+          const pos = e.target.getLatLng();
+          handleDragWaypointEnd(wp.id, pos);
+        })
+        .addTo(layerGroup.current);
+
+      markersByIdRef.current[wp.id] = marker;
+      if (isSelected) {
+        marker.openPopup();
+      }
+
+      const geoWalkStops = walkStops.filter(
+        (s) => typeof s.latitude === 'number' && typeof s.longitude === 'number' && !isNaN(s.latitude) && !isNaN(s.longitude)
+      );
+
+      if (geoWalkStops.length > 0) {
+        const walkLoopPoints = [
+          [wp.latitude, wp.longitude],
+          ...geoWalkStops.map((s) => [s.latitude, s.longitude]),
+          [wp.latitude, wp.longitude],
+        ];
+
+        L.polyline(walkLoopPoints, {
+          color: '#f59e0b',
+          weight: isSelected ? 3.5 : 2.5,
+          dashArray: '6, 7',
+          opacity: isSelected ? 0.95 : 0.65,
+        }).addTo(layerGroup.current);
+
+        geoWalkStops.forEach((st, sIdx) => {
+          const stCfg = WALK_STOP_TYPES[st.type] || WALK_STOP_TYPES.monument;
+          const walkIcon = L.divIcon({
+            className: '',
+            html: `<div style="background:${stCfg.color};color:#fff;width:24px;height:24px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:12px;border:2px solid #fff;box-shadow:0 2px 5px rgba(0,0,0,0.45);cursor:grab;" title="${st.time || ''} ${st.title}">${sIdx + 1}</div>`,
+            iconSize: [24, 24],
+            iconAnchor: [12, 12],
+          });
+
+          L.marker([st.latitude, st.longitude], {
+            icon: walkIcon,
+            draggable: true,
+          })
+            .bindPopup(
+              `<b>🚶 ${sIdx + 1}. ${st.title}</b><br>🕒 ${st.time || '--:--'}${
+                st.reservation_ref ? `<br>🎟️ Ref: ${st.reservation_ref}` : ''
+              }`
+            )
+            .on('click', (e) => {
+              L.DomEvent.stopPropagation(e);
+              setSelectedWaypointId(wp.id);
+            })
+            .on('dragend', (e) => {
+              const pos = e.target.getLatLng();
+              updateWalkStop(wp.id, st.id, { latitude: pos.lat, longitude: pos.lng });
+            })
+            .addTo(layerGroup.current);
+        });
+      }
+    });
+  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, selectedWaypointId, waypointCategories]);
+
+  function applyExtractedRoute(pts, fileName, extractedPins = []) {
+    if (pts.length === 0) {
+      alert('O ficheiro não contém pontos de rota válidos.');
+      return;
+    }
+    const step = Math.max(1, Math.floor(pts.length / 400));
+    const simplified = pts.filter((_, i) => i % step === 0 || i === pts.length - 1);
+    let totalKm = 0;
+    for (let i = 1; i < pts.length; i++) {
+      totalKm += haversineKm(pts[i - 1], pts[i]);
+    }
+    const roundedKm = Math.round(totalKm * 10) / 10;
+    const cleanTitle = fileName.replace(/\.(gpx|kmz|kml)$/i, '');
+
+    if (routeCoords.length > 0) {
+      pushRouteSnapshot(routeCoords, waypoints, form.estimated_distance_km, form.estimated_duration_minutes);
+    }
+
+    setSelectedWaypointId(null);
+    setMapViewMode('single');
+    setRouteCoords(simplified);
+    setBaseRouteCoords(simplified);
+    setForm((prev) => ({
+      ...prev,
+      title: prev.title || cleanTitle,
+      origin_name: prev.origin_name || 'Partida',
+      destination_name: prev.destination_name || 'Chegada',
+      estimated_distance_km: roundedKm,
+      estimated_duration_minutes: Math.round((roundedKm / 68) * 60),
+    }));
+
+    if (extractedPins.length > 0) {
+      const newWps = extractedPins.map((pin) => {
+        const kmFromStart = computeKmFromStart(simplified, pin.latitude, pin.longitude);
+
+        const lowerName = pin.name.toLowerCase();
+        let wpType = 'meeting_point';
+        if (lowerName.includes('parque') || lowerName.includes('estacion') || lowerName.includes('visita')) wpType = 'moto_parking';
+        else if (lowerName.includes('gas') || lowerName.includes('combust') || lowerName.includes('repsol') || lowerName.includes('galp') || lowerName.includes('cepsa') || lowerName.includes('bp')) wpType = 'fuel';
+        else if (lowerName.includes('restaurante') || lowerName.includes('almo') || lowerName.includes('jantar') || lowerName.includes('tasca')) wpType = 'restaurant';
+        else if (lowerName.includes('portag') || lowerName.includes('peaje') || lowerName.includes('scut')) wpType = 'toll';
+        else if (lowerName.includes('oficina') || lowerName.includes('pneu') || lowerName.includes('honda') || lowerName.includes('mecan')) wpType = 'workshop';
+        else if (lowerName.includes('hotel') || lowerName.includes('aloj') || lowerName.includes('pousada') || lowerName.includes('hostel')) wpType = 'hotel';
+        else if (lowerName.includes('zbe') || lowerName.includes('alerta') || lowerName.includes('radar')) wpType = 'zbe_warning';
+        else if (lowerName.includes('caf') || lowerName.includes('pastelaria')) wpType = 'coffee_stop';
+        else if (lowerName.includes('miradouro') || lowerName.includes('vista')) wpType = 'viewpoint';
+
+        return {
+          id: crypto.randomUUID(),
+          name: pin.name,
+          waypoint_type: wpType,
+          latitude: pin.latitude,
+          longitude: pin.longitude,
+          km_from_start: kmFromStart,
+          arrival_time: '',
+          departure_time: '',
+          is_via_point: false,
+          tz_mode: 'auto',
+          detected_tz_offset_minutes: detectTimezoneOffsetMinutes(pin.latitude, pin.longitude),
+          manual_tz_offset_minutes: detectTimezoneOffsetMinutes(pin.latitude, pin.longitude),
+          sub_itinerary: [],
+          notes: pin.notes,
+        };
+      });
+      setWaypoints((prev) => [...prev, ...newWps].sort((a, b) => a.km_from_start - b.km_from_start));
+    }
+  }
+
+  async function handleRouteFileUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+
+    try {
+      if (lower.endsWith('.gpx')) {
+        const text = await file.text();
+        const xml = new DOMParser().parseFromString(text, 'text/xml');
+        const pts = Array.from(xml.querySelectorAll('trkpt, rtept')).map((p) => [
+          parseFloat(p.getAttribute('lat')),
+          parseFloat(p.getAttribute('lon')),
+        ]);
+        applyExtractedRoute(pts, file.name);
+      } else if (lower.endsWith('.kml')) {
+        const text = await file.text();
+        const { routePoints, extractedPins } = parseKmlString(text);
+        applyExtractedRoute(routePoints, file.name, extractedPins);
+      } else if (lower.endsWith('.kmz')) {
+        const arrayBuffer = await file.arrayBuffer();
+        const zip = await JSZip.loadAsync(arrayBuffer);
+        const kmlFileName = Object.keys(zip.files).find((name) => name.toLowerCase().endsWith('.kml'));
+        if (!kmlFileName) {
+          return alert('O ficheiro KMZ não contém nenhum mapa KML válido no interior.');
+        }
+        const kmlText = await zip.files[kmlFileName].async('text');
+        const { routePoints, extractedPins } = parseKmlString(kmlText);
+        applyExtractedRoute(routePoints, file.name, extractedPins);
+      } else {
+        alert('Formato não suportado. Escolhe .GPX, .KMZ ou .KML.');
+      }
+    } catch (err) {
+      alert('Erro ao ler ficheiro de rota: ' + err.message);
+    } finally {
+      e.target.value = '';
+    }
+  }
+
+  async function handleEditStage(stage) {
+    setLoadingEdit(true);
+    setStatusMsg(null);
+    setSelectedWaypointId(null);
+    setMapClickTarget('moto');
+    setShowBuilderCard(true);
+    setMapViewMode('single');
+    setRouteHistory([]);
+    try {
+      const { data: wpsData, error: wpErr } = await supabase
+        .from('route_waypoints')
+        .select('*')
+        .eq('stage_id', stage.id)
+        .order('km_from_start', { ascending: true });
+
+      if (wpErr) throw wpErr;
+
+      setEditingStageId(stage.id);
+      setForm({
+        day_number: stage.day_number ?? 1,
+        stage_date: stage.stage_date || '',
+        title: stage.title || '',
+        origin_name: stage.origin_name || '',
+        destination_name: stage.destination_name || '',
+        estimated_distance_km: stage.estimated_distance_km ?? 0,
+        estimated_duration_minutes: stage.estimated_duration_minutes ?? 0,
+        traffic_zbe_alerts: stage.traffic_zbe_alerts || '',
+      });
+
+      const activeGeom = Array.isArray(stage.route_geometry) ? stage.route_geometry : [];
+      const pureBaseGeom =
+        Array.isArray(stage.base_route_geometry) && stage.base_route_geometry.length >= 2
+          ? stage.base_route_geometry
+          : activeGeom;
+
+      setRouteCoords(activeGeom);
+      setBaseRouteCoords(pureBaseGeom);
+      setLegDurationsMinutes(null);
+      const loadedWps = (wpsData || []).map((w) => {
+        const inferredStop =
+          typeof w.stop_duration_minutes === 'number'
+            ? w.stop_duration_minutes
+            : computeDurationMinutes(w.arrival_time, w.departure_time) || 0;
+        return {
+          id: w.id || crypto.randomUUID(),
+          name: w.name,
+          waypoint_type: w.waypoint_type,
+          latitude: w.latitude,
+          longitude: w.longitude,
+          km_from_start: w.km_from_start,
+          arrival_time: w.arrival_time || '',
+          departure_time: w.departure_time || '',
+          stop_duration_minutes: inferredStop,
+          is_via_point: Boolean(w.is_via_point),
+          tz_mode: w.tz_mode || 'auto',
+          detected_tz_offset_minutes: detectTimezoneOffsetMinutes(w.latitude, w.longitude),
+          manual_tz_offset_minutes:
+            typeof w.manual_tz_offset_minutes === 'number'
+              ? w.manual_tz_offset_minutes
+              : detectTimezoneOffsetMinutes(w.latitude, w.longitude),
+          sub_itinerary: Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [],
+          notes: w.notes || '',
+        };
+      });
+      if (loadedWps.length > 0 && (loadedWps[0].departure_time || loadedWps[0].arrival_time)) {
+        setStageDepartureTime(loadedWps[0].departure_time || loadedWps[0].arrival_time);
+      } else {
+        setStageDepartureTime('08:30');
+      }
+      setWaypoints(loadedWps);
+
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      alert('Erro ao abrir etapa para edição: ' + err.message);
+    } finally {
+      setLoadingEdit(false);
+    }
+  }
+
+  function cancelEditing(resetDay = true) {
+    setEditingStageId(null);
+    setSelectedWaypointId(null);
+    setMapClickTarget('moto');
+    setRouteCoords([]);
+    setBaseRouteCoords([]);
+    setRouteHistory([]);
+    setLegDurationsMinutes(null);
+    setStageDepartureTime('08:30');
+    setWaypoints([]);
+    setStatusMsg(null);
+    setForm({
+      day_number: resetDay && savedStages.length > 0 ? Math.max(...savedStages.map((s) => s.day_number)) + 1 : 1,
+      stage_date: '',
+      title: '',
+      origin_name: '',
+      destination_name: '',
+      estimated_distance_km: 0,
+      estimated_duration_minutes: 0,
+      traffic_zbe_alerts: '',
+    });
+  }
+
+  function updateWaypointField(id, patch) {
+    skipFitBoundsOnceRef.current = true;
+    setWaypoints((prev) => prev.map((w) => (w.id === id ? { ...w, ...patch } : w)));
+  }
+
+  async function handleSave(e) {
+    e.preventDefault();
+    if (!tripId) {
+      setStatusMsg({ type: 'error', text: 'Seleciona ou cria uma viagem primeiro.' });
+      return;
+    }
+
+    setSaving(true);
+    setStatusMsg(null);
+
+    try {
+      const effectiveBase =
+        baseRouteCoords.length > 0 ? baseRouteCoords : routeCoords.length > 0 ? routeCoords : null;
+
+      const payload = {
+        trip_id: tripId,
+        day_number: Number(form.day_number) || 1,
+        stage_date: form.stage_date || null,
+        title: form.title.trim(),
+        origin_name: form.origin_name.trim(),
+        destination_name: form.destination_name.trim(),
+        estimated_distance_km: Number(form.estimated_distance_km) || 0,
+        estimated_duration_minutes: Number(form.estimated_duration_minutes) || 0,
+        route_geometry: routeCoords.length > 0 ? routeCoords : null,
+        base_route_geometry: effectiveBase,
+        traffic_zbe_alerts: form.traffic_zbe_alerts.trim() || null,
+      };
+
+      let targetStageId = editingStageId;
+
+      if (editingStageId) {
+        const { error: updErr } = await supabase
+          .from('stages')
+          .update(payload)
+          .eq('id', editingStageId);
+        if (updErr) {
+          if (updErr.message && updErr.message.includes('base_route_geometry')) {
+            throw new Error(
+              'Executa o ficheiro "supabase-migration-v9.0.0.sql" no SQL Editor do Supabase para criar a coluna base_route_geometry.'
+            );
+          }
+          throw updErr;
+        }
+
+        const { error: delWpErr } = await supabase
+          .from('route_waypoints')
+          .delete()
+          .eq('stage_id', editingStageId);
+        if (delWpErr) throw delWpErr;
+      } else {
+        const { data: stage, error } = await supabase
+          .from('stages')
+          .insert([payload])
+          .select()
+          .single();
+        if (error) {
+          if (error.message && error.message.includes('base_route_geometry')) {
+            throw new Error(
+              'Executa o ficheiro "supabase-migration-v9.0.0.sql" no SQL Editor do Supabase para criar a coluna base_route_geometry.'
+            );
+          }
+          throw error;
+        }
+        targetStageId = stage.id;
+      }
+
+      if (waypoints.length > 0 && targetStageId) {
+        const wpRows = waypoints.map((w, idx) => ({
+          stage_id: targetStageId,
+          order_index: idx + 1,
+          name: w.name,
+          waypoint_type: w.waypoint_type,
+          latitude: w.latitude,
+          longitude: w.longitude,
+          km_from_start: w.km_from_start,
+          arrival_time: w.arrival_time || null,
+          departure_time: w.departure_time || null,
+          stop_duration_minutes: Math.max(0, Number(w.stop_duration_minutes) || 0),
+          is_via_point: Boolean(w.is_via_point),
+          tz_mode: w.tz_mode || 'auto',
+          manual_tz_offset_minutes: resolveWaypointTimezoneOffset(w),
+          sub_itinerary: Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [],
+          notes: w.notes || null,
+        }));
+
+        let { error: wpErr } = await supabase.from('route_waypoints').insert(wpRows);
+        if (
+          wpErr &&
+          wpErr.message &&
+          (wpErr.message.includes('tz_mode') ||
+            wpErr.message.includes('manual_tz_offset_minutes') ||
+            wpErr.message.includes('stop_duration_minutes'))
+        ) {
+          const fallbackRows = wpRows.map(
+            ({ tz_mode, manual_tz_offset_minutes, stop_duration_minutes, ...rest }) => rest
+          );
+          const retry = await supabase.from('route_waypoints').insert(fallbackRows);
+          wpErr = retry.error;
+        }
+        if (wpErr) {
+          if (
+            wpErr.message &&
+            (wpErr.message.includes('sub_itinerary') ||
+              wpErr.message.includes('arrival_time') ||
+              wpErr.message.includes('is_via_point') ||
+              wpErr.message.includes('waypoint_type_check'))
+          ) {
+            throw new Error(
+              'Executa o ficheiro "supabase-migration-v9.0.0.sql" no SQL Editor do Supabase para atualizar as colunas e categorias.'
+            );
+          }
+          throw wpErr;
+        }
+      }
+
+      const wasEditing = Boolean(editingStageId);
+      setEditingStageId(null);
+      setSelectedWaypointId(null);
+      setMapClickTarget('moto');
+      setRouteCoords([]);
+      setBaseRouteCoords([]);
+      setRouteHistory([]);
+      setWaypoints([]);
+
+      const { data: refreshed } = await supabase
+        .from('stages')
+        .select('*')
+        .eq('trip_id', tripId)
+        .order('day_number', { ascending: true });
+
+      const nextDay = refreshed && refreshed.length > 0 ? Math.max(...refreshed.map((s) => s.day_number)) + 1 : 1;
+      setSavedStages(refreshed || []);
+      if (onDataChanged) onDataChanged();
+
+      setForm({
+        day_number: nextDay,
+        stage_date: '',
+        title: '',
+        origin_name: '',
+        destination_name: '',
+        estimated_distance_km: 0,
+        estimated_duration_minutes: 0,
+        traffic_zbe_alerts: '',
+      });
+
+      setStatusMsg({
+        type: 'success',
+        text: wasEditing
+          ? `Alterações na etapa "${payload.title}" guardadas com sucesso!`
+          : `Etapa "${payload.title}" guardada com sucesso!`,
+      });
+    } catch (err) {
+      console.error('Erro detalhado ao guardar etapa:', err);
+      setStatusMsg({
+        type: 'error',
+        text: `Erro ao guardar: ${err.message || JSON.stringify(err)}`,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteStage(stage) {
+    if (!confirm(`Remover a etapa "${stage.title}"?`)) return;
+    const { error } = await supabase.from('stages').delete().eq('id', stage.id);
+    if (error) alert('Erro ao remover: ' + error.message);
+    else {
+      if (editingStageId === stage.id) cancelEditing();
+      loadSavedStages();
+      if (onDataChanged) onDataChanged();
+    }
+  }
+
+  const selectedWaypoint = waypoints.find((w) => w.id === selectedWaypointId) || null;
+  const activeToolMeta = getCategoryMeta(activeTool);
+  const categoryEntries = Object.entries(waypointCategories);
+  const viaPointsCount = waypoints.filter((w) => Boolean(w.is_via_point)).length;
+
+  return (
+    <div className="space-y-5">
+      <div
+        className="df-card p-6"
+        style={editingStageId ? { borderColor: 'var(--accent-bright)' } : undefined}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowBuilderCard(!showBuilderCard)}
+            className="flex items-center gap-2 text-left"
+          >
+            <h2 className="text-lg font-bold m-0">
+              {editingStageId ? '✎ Editar Etapa Guardada' : '🗺️ Construtor de Etapa & Mapa'}
+            </h2>
+            <span className="text-xs" style={{ color: 'var(--muted)' }}>
+              {showBuilderCard ? '▴' : '▾'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <div
+              className="inline-flex p-0.5 rounded-xl border text-xs"
+              style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+              role="group"
+              aria-label="Modo de visualização do mapa"
+            >
+              <button
+                type="button"
+                onClick={() => setMapViewMode('single')}
+                className={`px-3 py-1 rounded-lg font-semibold transition ${
+                  mapViewMode === 'single' ? 'text-white' : ''
+                }`}
+                style={
+                  mapViewMode === 'single'
+                    ? { background: 'var(--accent)' }
+                    : { color: 'var(--muted)' }
+                }
+              >
+                📍 Etapa ativa
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapViewMode('all')}
+                className={`px-3 py-1 rounded-lg font-semibold transition ${
+                  mapViewMode === 'all' ? 'text-white' : ''
+                }`}
+                style={
+                  mapViewMode === 'all'
+                    ? { background: 'var(--accent)' }
+                    : { color: 'var(--muted)' }
+                }
+              >
+                🗺️ Todas as etapas ({savedStages.length})
+              </button>
+            </div>
+
+            {editingStageId && (
+              <button
+                type="button"
+                onClick={() => cancelEditing()}
+                className="df-input px-2.5 py-1.5 text-xs font-semibold"
+              >
+                ✕ Cancelar
+              </button>
+            )}
+            <label
+              className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white shadow-sm"
+              style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
+            >
+              <span>📂</span>
+              <span>{editingStageId ? 'Substituir GPX/KMZ' : 'Importar GPX / KMZ'}</span>
+              <input type="file" accept=".gpx,.kmz,.kml" onChange={handleRouteFileUpload} className="hidden" />
+            </label>
+          </div>
+        </div>
+
+        {showBuilderCard && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-4 pt-4 border-t" style={{ borderColor: 'var(--line)' }}>
+            <form onSubmit={handleSave} className="lg:col-span-5 space-y-3.5">
+              {statusMsg && (
+                <div
+                  className="p-3 rounded-xl text-xs font-medium border"
+                  style={
+                    statusMsg.type === 'success'
+                      ? { background: 'rgba(16,185,129,0.12)', borderColor: 'var(--good)', color: 'var(--good)' }
+                      : statusMsg.type === 'info'
+                      ? { background: 'rgba(107,165,216,0.12)', borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                      : { background: 'rgba(239,68,68,0.12)', borderColor: 'var(--red)', color: 'var(--red)' }
+                  }
+                >
+                  {statusMsg.type === 'success' ? '✅ ' : statusMsg.type === 'info' ? '⏳ ' : '⚠️ '}
+                  {statusMsg.text}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Dia Nº *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={form.day_number}
+                    onChange={(e) => setForm({ ...form, day_number: e.target.value })}
+                    className="df-input w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold mb-1">Data</label>
+                  <input
+                    type="date"
+                    value={form.stage_date}
+                    onChange={(e) => setForm({ ...form, stage_date: e.target.value })}
+                    className="df-input w-full px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">Título da Etapa *</label>
+                <input
+                  required
+                  placeholder="Ex.: Etapa 1 - Lisboa a Zafra"
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  className="df-input w-full px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Partida *</label>
+                  <input
+                    required
+                    placeholder="Ex.: Lisboa"
+                    value={form.origin_name}
+                    onChange={(e) => setForm({ ...form, origin_name: e.target.value })}
+                    className="df-input w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Chegada *</label>
+                  <input
+                    required
+                    placeholder="Ex.: Zafra"
+                    value={form.destination_name}
+                    onChange={(e) => setForm({ ...form, destination_name: e.target.value })}
+                    className="df-input w-full px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Distância (km)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={form.estimated_distance_km}
+                    onChange={(e) => setForm({ ...form, estimated_distance_km: e.target.value })}
+                    className="df-input w-full px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Duração Condução</label>
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        aria-label="Horas de condução"
+                        value={Math.floor((Number(form.estimated_duration_minutes) || 0) / 60)}
+                        onChange={(e) => {
+                          const h = Math.max(0, parseInt(e.target.value, 10) || 0);
+                          const m = Math.round((Number(form.estimated_duration_minutes) || 0) % 60);
+                          setForm({ ...form, estimated_duration_minutes: h * 60 + m });
+                        }}
+                        className="df-input w-full pl-2.5 pr-6 py-2 text-sm font-mono text-right"
+                      />
+                      <span
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold pointer-events-none"
+                        style={{ color: 'var(--muted)' }}
+                      >
+                        h
+                      </span>
+                    </div>
+                    <span className="font-bold text-xs" style={{ color: 'var(--muted)' }}>
+                      :
+                    </span>
+                    <div className="relative flex-1">
+                      <input
+                        type="number"
+                        min={0}
+                        max={59}
+                        step={5}
+                        aria-label="Minutos de condução"
+                        value={Math.round((Number(form.estimated_duration_minutes) || 0) % 60)
+                          .toString()
+                          .padStart(2, '0')}
+                        onChange={(e) => {
+                          const h = Math.floor((Number(form.estimated_duration_minutes) || 0) / 60);
+                          const m = Math.min(59, Math.max(0, parseInt(e.target.value, 10) || 0));
+                          setForm({ ...form, estimated_duration_minutes: h * 60 + m });
+                        }}
+                        className="df-input w-full pl-2.5 pr-7 py-2 text-sm font-mono text-right"
+                      />
+                      <span
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold pointer-events-none"
+                        style={{ color: 'var(--muted)' }}
+                      >
+                        m
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold mb-1">Alertas ZBE / Trânsito</label>
+                <input
+                  placeholder="Ex.: ZBE ativa no centro de Granada"
+                  value={form.traffic_zbe_alerts}
+                  onChange={(e) => setForm({ ...form, traffic_zbe_alerts: e.target.value })}
+                  className="df-input w-full px-3 py-2 text-sm"
+                />
+              </div>
+
+              {/* Lista de Pontos da Etapa + Controlo de Tracado + Desfazer */}
+              {(waypoints.length > 0 || routeHistory.length > 0 || baseRouteCoords.length > 0) && (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--muted)' }}>
+                    <span className="font-semibold">
+                      Paragens &amp; Pontos ({waypoints.length}) ·{' '}
+                      <span style={{ color: viaPointsCount > 0 ? 'var(--accent-bright)' : 'var(--muted)' }}>
+                        🛣️ {viaPointsCount} na rota
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {selectedWaypointId && (
+                        <button
+                          type="button"
+                          onClick={handleFitEntireStage}
+                          className="font-semibold underline"
+                          style={{ color: 'var(--accent-bright)' }}
+                        >
+                          Ver rota toda
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Barra de controlo do recalculo de estrada, Desfazer e Reposicao Base */}
+                  <div
+                    className="px-2.5 py-2 rounded-xl border space-y-1.5 text-[11px]"
+                    style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={autoRecalcOnToggle}
+                          onChange={(e) => setAutoRecalcOnToggle(e.target.checked)}
+                        />
+                        <span>Recalcular ao marcar/apagar 🛣️</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        disabled={recalculatingRoute}
+                        onClick={() => recalculateRoadWithViaPoints(waypoints, true)}
+                        className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold text-white disabled:opacity-50"
+                        style={{ background: 'var(--accent)' }}
+                        title="Recalcular estrada passando apenas pelos pontos com 🛣️ ativo"
+                      >
+                        {recalculatingRoute ? '⏳...' : '🛣️ Recalcular agora'}
+                      </button>
+                    </div>
+
+                    {(routeHistory.length > 0 || baseRouteCoords.length > 0) && (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
+                        <button
+                          type="button"
+                          disabled={routeHistory.length === 0}
+                          onClick={handleUndoRouteChange}
+                          className="df-input px-2.5 py-1 text-[10.5px] font-semibold flex items-center gap-1 disabled:opacity-40"
+                          style={
+                            routeHistory.length > 0
+                              ? { borderColor: 'var(--warn)', color: 'var(--warn)' }
+                              : undefined
+                          }
+                          title="Reverter a última alteração feita ao traçado"
+                        >
+                          <span>↶ Desfazer alteração ({routeHistory.length})</span>
+                        </button>
+
+                        {baseRouteCoords.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleRestoreOriginalRoute}
+                            className="df-input px-2.5 py-1 text-[10.5px] font-semibold"
+                            title="Repor traçado base original importado do GPX/KMZ (sem desvios)"
+                          >
+                            ↺ Traçado Base Original
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Cronograma Inteligente (Plano do Dia em Cascata) */}
+                    {waypoints.length > 0 && (() => {
+                      const totalStopMins = waypoints.reduce(
+                        (acc, w, i) =>
+                          w.is_via_point || i === waypoints.length - 1
+                            ? acc
+                            : acc + (Number(w.stop_duration_minutes) || 0),
+                        0
+                      );
+                      const rideMins = Number(form.estimated_duration_minutes) || 0;
+                      return (
+                        <div
+                          className="pt-1.5 border-t space-y-1.5"
+                          style={{ borderColor: 'var(--line)' }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold" style={{ color: 'var(--muted)' }}>
+                                🕒 Partida:
+                              </span>
+                              <input
+                                type="time"
+                                value={stageDepartureTime}
+                                onChange={(e) => setStageDepartureTime(e.target.value)}
+                                className="df-input px-2 py-0.5 text-[11px] font-mono font-bold"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                skipFitBoundsOnceRef.current = true;
+                                const res = recalculateStageTimeline({
+                                  startTimeStr: stageDepartureTime,
+                                  waypoints,
+                                  totalDistanceKm: form.estimated_distance_km,
+                                  totalRidingMinutes: form.estimated_duration_minutes,
+                                  legDurationsMinutes,
+                                });
+                                setWaypoints(res.updatedWaypoints);
+                                const borderNote =
+                                  res.borderCrossingsCount > 0
+                                    ? ` · 🌍 ${res.borderCrossingsCount} mudança(ns) de fuso horário aplicada(s)`
+                                    : '';
+                                setStatusMsg({
+                                  type: 'success',
+                                  text: `Plano do Dia recalculado: Condução ${formatMinutesToHoursAndMinutes(
+                                    res.totalRidingMinutes
+                                  )} + Paragens ${formatMinutesToHoursAndMinutes(
+                                    res.totalStopMinutes
+                                  )} = Total ${formatMinutesToHoursAndMinutes(res.totalStageMinutes)}${borderNote}.`,
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold text-white"
+                              style={{ background: '#059669' }}
+                              title="Calcula automaticamente as horas de chegada e saída de todos os pontos a partir da hora de partida e dos tempos de paragem"
+                            >
+                              ⚡ Calcular Plano do Dia
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                            <span>
+                              🏍️ Condução: <b>{formatMinutesToHoursAndMinutes(rideMins)}</b>
+                            </span>
+                            <span>
+                              ☕ Paragens: <b>{formatMinutesToHoursAndMinutes(totalStopMins)}</b>
+                            </span>
+                            <span style={{ color: 'var(--good)' }}>
+                              ⏱️ Total: <b>{formatMinutesToHoursAndMinutes(rideMins + totalStopMins)}</b>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {waypoints.length > 0 && (
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                      {waypoints.map((w) => {
+                        const isSelected = w.id === selectedWaypointId;
+                        const isVia = Boolean(w.is_via_point);
+                        const walkCount = Array.isArray(w.sub_itinerary) ? w.sub_itinerary.length : 0;
+                        const wpCfg = getCategoryMeta(w.waypoint_type);
+                        return (
+                          <div
+                            key={w.id}
+                            ref={(el) => {
+                              wpItemRefs.current[w.id] = el;
+                            }}
+                            onClick={() => handleSelectWaypoint(w, { zoomMap: true, scrollList: false })}
+                            className="df-input p-2 flex items-center gap-1.5 text-xs cursor-pointer transition"
+                            style={
+                              isSelected
+                                ? {
+                                    borderColor: 'var(--accent-bright)',
+                                    borderWidth: '2px',
+                                    background: 'var(--surface-hover)',
+                                    boxShadow: '0 0 0 2px rgba(107, 165, 216, 0.25)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleViaPoint(w.id, !isVia);
+                              }}
+                              title={
+                                isVia
+                                  ? 'Incluído no recálculo da estrada (clica para manter apenas como marcador)'
+                                  : 'Apenas marcador (clica para obrigar o traçado da estrada a passar aqui)'
+                              }
+                              className="w-7 h-7 rounded-lg flex items-center justify-center text-xs shrink-0 border transition"
+                              style={
+                                isVia
+                                  ? {
+                                      background: '#2563eb',
+                                      borderColor: '#60a5fa',
+                                      color: '#ffffff',
+                                      boxShadow: '0 1px 4px rgba(37, 99, 235, 0.45)',
+                                    }
+                                  : {
+                                      background: 'var(--surface)',
+                                      borderColor: 'var(--line)',
+                                      color: 'var(--muted)',
+                                      opacity: 0.72,
+                                    }
+                              }
+                            >
+                              {isVia ? '🛣️' : '📌'}
+                            </button>
+
+                            <select
+                              aria-label="Categoria e ícone do ponto"
+                              title={`Categoria: ${wpCfg.label}`}
+                              value={w.waypoint_type}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                e.stopPropagation();
+                                updateWaypointField(w.id, { waypoint_type: e.target.value });
+                              }}
+                              className="df-input px-1.5 py-1 text-[11px] font-semibold shrink-0 cursor-pointer"
+                              style={{ borderColor: wpCfg.color }}
+                            >
+                              {!waypointCategories[w.waypoint_type] && (
+                                <option value={w.waypoint_type}>
+                                  {wpCfg.icon} {wpCfg.shortLabel}
+                                </option>
+                              )}
+                              {categoryEntries.map(([k, cfg]) => (
+                                <option key={k} value={k}>
+                                  {cfg.icon} {cfg.shortLabel}
+                                </option>
+                              ))}
+                            </select>
+
+                            <div className="flex-1 min-w-0">
+                              <input
+                                value={w.name}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectWaypoint(w, { zoomMap: true, scrollList: false });
+                                }}
+                                onChange={(e) => updateWaypointField(w.id, { name: e.target.value })}
+                                className="bg-transparent border-b border-transparent focus:border-current w-full outline-none font-medium"
+                              />
+                              {(w.arrival_time || w.departure_time || walkCount > 0 || isVia) && (
+                                <div className="text-[10.5px] flex flex-wrap items-center gap-1.5 mt-0.5" style={{ color: 'var(--good)' }}>
+                                  {isVia && (
+                                    <span style={{ color: 'var(--accent-bright)' }} className="font-semibold">
+                                      Na rota
+                                    </span>
+                                  )}
+                                  {(w.arrival_time || w.departure_time) && (
+                                    <span>
+                                      🕒 {w.arrival_time || '--:--'} → {w.departure_time || '--:--'}
+                                    </span>
+                                  )}
+                                  {w.border_crossed && (
+                                    <span
+                                      className="font-bold px-1.5 py-0.2 rounded"
+                                      style={{
+                                        background: 'rgba(107, 165, 216, 0.18)',
+                                        color: 'var(--accent-bright)',
+                                      }}
+                                      title="Fronteira / Mudança de fuso horário detetada automaticamente"
+                                    >
+                                      🌍 {w.border_delta_minutes > 0 ? `+${w.border_delta_minutes / 60}h` : `${w.border_delta_minutes / 60}h`} ({resolveWaypointTimezoneOffset(w) === 60 ? 'ES' : resolveWaypointTimezoneOffset(w) === -60 ? 'AZ' : 'PT'})
+                                    </span>
+                                  )}
+                                  {Number(w.stop_duration_minutes) > 0 && !isVia && (
+                                    <span style={{ color: 'var(--warn)' }}>
+                                      • ⏸️ {formatMinutesToHoursAndMinutes(w.stop_duration_minutes)}
+                                    </span>
+                                  )}
+                                  {w.fuel_warning && (
+                                    <span style={{ color: 'var(--red)' }} className="font-bold">
+                                      • ⛽ &gt;230km
+                                    </span>
+                                  )}
+                                  {walkCount > 0 && <span>• 🚶 {walkCount} a pé</span>}
+                                </div>
+                              )}
+                            </div>
+                            <span className="font-mono shrink-0 text-[11px]" style={{ color: isSelected ? 'var(--accent-bright)' : 'var(--muted)' }}>
+                              km {w.km_from_start}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (selectedWaypointId === w.id) setSelectedWaypointId(null);
+                                skipFitBoundsOnceRef.current = true;
+                                const prevSnapshot = {
+                                  routeCoords,
+                                  waypoints,
+                                  km: form.estimated_distance_km,
+                                  dur: form.estimated_duration_minutes,
+                                };
+                                const nextList = waypoints.filter((x) => x.id !== w.id);
+                                setWaypoints(nextList);
+                                if (w.is_via_point && autoRecalcOnToggle) {
+                                  pushRouteSnapshot(
+                                    prevSnapshot.routeCoords,
+                                    prevSnapshot.waypoints,
+                                    prevSnapshot.km,
+                                    prevSnapshot.dur
+                                  );
+                                  recalculateRoadWithViaPoints(nextList, false);
+                                }
+                              }}
+                              style={{ color: 'var(--red)' }}
+                              className="px-1 font-bold"
+                              title="Remover ponto (recalcula automaticamente se estava na rota)"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Painel Detalhado do Ponto Selecionado + Circuito Pedonal */}
+              {selectedWaypoint && (
+                <div
+                  className="p-3.5 rounded-xl border space-y-3"
+                  style={{ background: 'var(--surface-2)', borderColor: 'var(--accent-bright)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold" style={{ color: 'var(--accent-bright)' }}>
+                      ⚙️ Configurar Paragem &amp; Roteiro a Pé
+                    </span>
+                    <select
+                      value={selectedWaypoint.waypoint_type}
+                      onChange={(e) => updateWaypointField(selectedWaypoint.id, { waypoint_type: e.target.value })}
+                      className="df-input px-2 py-1 text-[11px] font-semibold"
+                    >
+                      {!waypointCategories[selectedWaypoint.waypoint_type] && (
+                        <option value={selectedWaypoint.waypoint_type}>
+                          {getCategoryMeta(selectedWaypoint.waypoint_type).icon}{' '}
+                          {getCategoryMeta(selectedWaypoint.waypoint_type).label}
+                        </option>
+                      )}
+                      {categoryEntries.map(([k, cfg]) => (
+                        <option key={k} value={k}>
+                          {cfg.icon} {cfg.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label
+                    className="flex items-center justify-between gap-2 p-2 rounded-lg border text-xs cursor-pointer"
+                    style={{
+                      background: selectedWaypoint.is_via_point ? 'rgba(37, 99, 235, 0.14)' : 'var(--surface)',
+                      borderColor: selectedWaypoint.is_via_point ? '#3b82f6' : 'var(--line)',
+                    }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedWaypoint.is_via_point)}
+                        onChange={(e) => handleToggleViaPoint(selectedWaypoint.id, e.target.checked)}
+                      />
+                      <div>
+                        <div className="font-semibold">
+                          {selectedWaypoint.is_via_point
+                            ? '🛣️ Incluir no recálculo do traçado da estrada'
+                            : '📌 Manter apenas como marcador no mapa'}
+                        </div>
+                        <div className="text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                          {selectedWaypoint.is_via_point
+                            ? 'A estrada e os km da etapa desviam para passar neste ponto.'
+                            : 'Não altera a estrada nem a distância da etapa.'}
+                        </div>
+                      </div>
+                    </div>
+                  </label>
+
+                  <div className="grid grid-cols-3 gap-2 items-end">
+                    <div>
+                      <label className="block text-[10.5px] font-semibold mb-0.5" style={{ color: 'var(--muted)' }}>
+                        Chegada Motas
+                      </label>
+                      <input
+                        type="time"
+                        value={selectedWaypoint.arrival_time || ''}
+                        onChange={(e) => {
+                          const newArr = e.target.value;
+                          const patch = { arrival_time: newArr };
+                          const computedStop = computeDurationMinutes(newArr, selectedWaypoint.departure_time);
+                          if (computedStop !== null) {
+                            patch.stop_duration_minutes = computedStop;
+                          }
+                          updateWaypointField(selectedWaypoint.id, patch);
+                        }}
+                        className="df-input w-full px-2 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-semibold mb-0.5" style={{ color: 'var(--muted)' }}>
+                        Retoma Viagem
+                      </label>
+                      <input
+                        type="time"
+                        value={selectedWaypoint.departure_time || ''}
+                        onChange={(e) => {
+                          const newDep = e.target.value;
+                          const patch = { departure_time: newDep };
+                          const computedStop = computeDurationMinutes(selectedWaypoint.arrival_time, newDep);
+                          if (computedStop !== null) {
+                            patch.stop_duration_minutes = computedStop;
+                          }
+                          updateWaypointField(selectedWaypoint.id, patch);
+                        }}
+                        className="df-input w-full px-2 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-semibold mb-0.5" style={{ color: 'var(--muted)' }}>
+                        Pausa (min)
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          step={5}
+                          disabled={Boolean(selectedWaypoint.is_via_point)}
+                          value={selectedWaypoint.stop_duration_minutes ?? 0}
+                          onChange={(e) => {
+                            const mins = Math.max(0, parseInt(e.target.value, 10) || 0);
+                            const patch = { stop_duration_minutes: mins };
+                            if (selectedWaypoint.arrival_time && selectedWaypoint.arrival_time.includes(':')) {
+                              const [ah, am] = selectedWaypoint.arrival_time.split(':').map(Number);
+                              if (!isNaN(ah) && !isNaN(am)) {
+                                const total = (ah * 60 + am + mins) % 1440;
+                                patch.departure_time = `${Math.floor(total / 60)
+                                  .toString()
+                                  .padStart(2, '0')}:${(total % 60).toString().padStart(2, '0')}`;
+                              }
+                            }
+                            updateWaypointField(selectedWaypoint.id, patch);
+                          }}
+                          className="df-input w-full px-2 py-1.5 text-xs font-mono text-right"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Fuso Horário / Fronteira (Automático GPS ou Manual) */}
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px]"
+                    style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>🌍</span>
+                      <span className="font-semibold" style={{ color: 'var(--muted)' }}>
+                        Fuso Horário:
+                      </span>
+                      <span className="font-bold" style={{ color: 'var(--accent-bright)' }}>
+                        {resolveWaypointTimezoneOffset(selectedWaypoint) === 60
+                          ? 'Espanha (+1h)'
+                          : resolveWaypointTimezoneOffset(selectedWaypoint) === -60
+                          ? 'Açores (-1h)'
+                          : 'Portugal (0h)'}
+                      </span>
+                    </div>
+                    <select
+                      aria-label="Modo de fuso horário do ponto"
+                      value={
+                        selectedWaypoint.tz_mode === 'manual'
+                          ? `manual_${selectedWaypoint.manual_tz_offset_minutes ?? 0}`
+                          : 'auto'
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'auto') {
+                          const det = detectTimezoneOffsetMinutes(
+                            selectedWaypoint.latitude,
+                            selectedWaypoint.longitude
+                          );
+                          updateWaypointField(selectedWaypoint.id, {
+                            tz_mode: 'auto',
+                            detected_tz_offset_minutes: det,
+                            manual_tz_offset_minutes: det,
+                          });
+                        } else {
+                          const offset = parseInt(val.replace('manual_', ''), 10) || 0;
+                          updateWaypointField(selectedWaypoint.id, {
+                            tz_mode: 'manual',
+                            manual_tz_offset_minutes: offset,
+                          });
+                        }
+                      }}
+                      className="df-input px-2 py-1 text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      <option value="auto">
+                        🤖 Automático GPS ({detectTimezoneOffsetMinutes(selectedWaypoint.latitude, selectedWaypoint.longitude) === 60 ? 'ES +1h' : detectTimezoneOffsetMinutes(selectedWaypoint.latitude, selectedWaypoint.longitude) === -60 ? 'AZ -1h' : 'PT 0h'})
+                      </option>
+                      <option value="manual_0">🇵🇹 Manual: Portugal (0h)</option>
+                      <option value="manual_60">🇪🇸 Manual: Espanha (+1h)</option>
+                      <option value="manual_-60">🏝️ Manual: Açores (-1h)</option>
+                    </select>
+                  </div>
+
+                  <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--line)' }}>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[11px] font-bold">
+                        🚶 Roteiro a Pé ({(selectedWaypoint.sub_itinerary || []).length})
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setMapClickTarget(mapClickTarget === 'walk' ? 'moto' : 'walk')}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                            mapClickTarget === 'walk' ? 'text-white' : ''
+                          }`}
+                          style={
+                            mapClickTarget === 'walk'
+                              ? { background: '#d97706', borderColor: '#f59e0b' }
+                              : { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--text)' }
+                          }
+                          title="Ativa para marcar paragens a pé clicando diretamente no mapa da cidade"
+                        >
+                          {mapClickTarget === 'walk' ? '🎯 A clicar no mapa...' : '🗺️ Marcar no mapa'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => addWalkStopToWaypoint(selectedWaypoint.id)}
+                          className="px-2 py-1 rounded-lg text-[11px] font-semibold text-white"
+                          style={{ background: 'var(--accent)' }}
+                        >
+                          + Passo
+                        </button>
+                      </div>
+                    </div>
+
+                    {tripPois.length > 0 && (
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) importPoiIntoWalkStop(selectedWaypoint.id, e.target.value);
+                        }}
+                        className="df-input w-full px-2.5 py-1.5 text-[11px]"
+                      >
+                        <option value="">🏛️ Importar Ficha Cultural já criada...</option>
+                        {tripPois.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.city})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {(selectedWaypoint.sub_itinerary || []).length === 0 ? (
+                      <p className="text-[11px] m-0" style={{ color: 'var(--muted)' }}>
+                        Adiciona visitas, monumentos ou o almoço reservado entre a chegada e o regresso às motas.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                        {(selectedWaypoint.sub_itinerary || []).map((st, idx) => (
+                          <div
+                            key={st.id}
+                            className="p-2 rounded-lg border space-y-1.5 text-xs"
+                            style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-bold text-white shrink-0"
+                                style={{ background: (WALK_STOP_TYPES[st.type] || WALK_STOP_TYPES.monument).color }}
+                              >
+                                {idx + 1}
+                              </span>
+                              <input
+                                type="time"
+                                value={st.time || ''}
+                                onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { time: e.target.value })}
+                                className="df-input px-1.5 py-1 text-[11px] font-mono w-[82px]"
+                              />
+                              <select
+                                value={st.type || 'monument'}
+                                onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { type: e.target.value })}
+                                className="df-input px-1.5 py-1 text-[11px] flex-1 min-w-0"
+                              >
+                                {Object.entries(WALK_STOP_TYPES).map(([tk, tcfg]) => (
+                                  <option key={tk} value={tk}>
+                                    {tcfg.icon} {tcfg.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => removeWalkStop(selectedWaypoint.id, st.id)}
+                                style={{ color: 'var(--red)' }}
+                                className="font-bold px-1"
+                                title="Remover passo a pé"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                            <input
+                              placeholder="Nome do local / restaurante..."
+                              value={st.title || ''}
+                              onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { title: e.target.value })}
+                              className="df-input w-full px-2 py-1 text-xs font-medium"
+                            />
+                            <input
+                              placeholder="Notas / Ref. Reserva (ex.: Mesa 4 pessoas às 13:45)"
+                              value={st.reservation_ref || ''}
+                              onChange={(e) =>
+                                updateWalkStop(selectedWaypoint.id, st.id, { reservation_ref: e.target.value })
+                              }
+                              className="df-input w-full px-2 py-1 text-[11px]"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {selectedWaypoint.departure_time && (selectedWaypoint.sub_itinerary || []).length > 0 && (
+                      <div
+                        className="text-[11px] font-semibold flex items-center justify-between px-2 py-1 rounded-lg"
+                        style={{ background: 'rgba(16,185,129,0.1)', color: 'var(--good)' }}
+                      >
+                        <span>🏍️ Regresso às motas &amp; partida</span>
+                        <span className="font-mono">{selectedWaypoint.departure_time}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full py-2.5 rounded-xl text-sm font-semibold text-white shadow transition disabled:opacity-50"
+                style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
+              >
+                {saving
+                  ? 'A guardar...'
+                  : editingStageId
+                  ? '💾 Guardar Alterações da Etapa'
+                  : '💾 Guardar Nova Etapa'}
+              </button>
+            </form>
+
+            {/* Painel do Mapa com Barra Expansivel & Gestor de Categorias */}
+            <div className="lg:col-span-7 space-y-2 flex flex-col">
+              <div
+                className="p-2 rounded-xl border space-y-2"
+                style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+              >
+                {mapViewMode === 'single' ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold pl-1 shrink-0" style={{ color: 'var(--muted)' }}>
+                          📍 Marcar:
+                        </span>
+
+                        <select
+                          aria-label="Selecionar tipo de ponto a marcar no mapa"
+                          value={activeTool}
+                          onChange={(e) => {
+                            setMapClickTarget('moto');
+                            setActiveTool(e.target.value);
+                          }}
+                          className="df-input px-2.5 py-1 text-xs font-bold cursor-pointer"
+                          style={{
+                            borderColor: mapClickTarget === 'moto' ? activeToolMeta.color : 'var(--line)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          {categoryEntries.map(([k, cfg]) => (
+                            <option key={k} value={k}>
+                              {cfg.icon} {cfg.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !isMarkerBarExpanded;
+                            setIsMarkerBarExpanded(next);
+                            if (!next) setShowCategoryManager(false);
+                          }}
+                          className="df-input px-2.5 py-1 text-xs font-semibold flex items-center gap-1 hover:opacity-85 shrink-0"
+                          title={isMarkerBarExpanded ? 'Recolher barra de categorias' : 'Expandir todas as categorias e gerir ícones'}
+                        >
+                          <span>{isMarkerBarExpanded ? '▴ Recolher' : `▾ Categorias (${categoryEntries.length})`}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {routeHistory.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleUndoRouteChange}
+                            className="df-input px-2.5 py-1 text-xs font-semibold hover:opacity-85"
+                            style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }}
+                            title="Desfazer a última alteração de rota"
+                          >
+                            ↶ Desfazer
+                          </button>
+                        )}
+                        {(selectedWaypointId || routeCoords.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={handleFitEntireStage}
+                            className="df-input px-2.5 py-1 text-xs font-semibold hover:opacity-85"
+                            title="Enquadrar toda a etapa no mapa"
+                          >
+                            🔍 Ver etapa toda
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isMarkerBarExpanded && (
+                      <div className="pt-2 border-t space-y-2.5" style={{ borderColor: 'var(--line)' }}>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {categoryEntries.map(([k, cfg]) => {
+                            const selected = activeTool === k && mapClickTarget === 'moto';
+                            return (
+                              <div
+                                key={k}
+                                className={`inline-flex items-center rounded-lg text-xs font-medium border transition overflow-hidden ${
+                                  selected ? 'text-white font-semibold shadow-sm' : ''
+                                }`}
+                                style={
+                                  selected
+                                    ? { background: cfg.color, borderColor: cfg.color }
+                                    : { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--text)' }
+                                }
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMapClickTarget('moto');
+                                    setActiveTool(k);
+                                  }}
+                                  className="px-2 py-1 flex items-center gap-1"
+                                  title={`Selecionar ferramenta: ${cfg.label}`}
+                                >
+                                  <span>{cfg.icon}</span>
+                                  <span>{cfg.shortLabel}</span>
+                                </button>
+                                {showCategoryManager && categoryEntries.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCategory(k)}
+                                    title={`Apagar categoria "${cfg.label}"`}
+                                    className="px-1.5 py-1 text-[10px] font-bold hover:bg-black/20 border-l"
+                                    style={{
+                                      borderColor: selected ? 'rgba(255,255,255,0.3)' : 'var(--line)',
+                                      color: selected ? '#ffffff' : 'var(--red)',
+                                    }}
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => setShowCategoryManager(!showCategoryManager)}
+                            className="df-input px-2.5 py-1 text-xs font-semibold flex items-center gap-1"
+                            style={
+                              showCategoryManager
+                                ? { borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                                : undefined
+                            }
+                          >
+                            <span>{showCategoryManager ? '✓ Fechar gestão' : '➕ Gerir / Nova'}</span>
+                          </button>
+                        </div>
+
+                        {showCategoryManager && (
+                          <div
+                            className="p-3 rounded-xl border space-y-2.5"
+                            style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold">
+                                ➕ Nova Categoria de Ponto
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleRestoreDefaultCategories}
+                                className="text-[11px] underline"
+                                style={{ color: 'var(--muted)' }}
+                              >
+                                Repor categorias originais
+                              </button>
+                            </div>
+
+                            <form onSubmit={handleAddCategory} className="space-y-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center text-base border shrink-0"
+                                  style={{ background: newCatForm.color, borderColor: '#fff' }}
+                                >
+                                  {newCatForm.icon}
+                                </span>
+                                <input
+                                  required
+                                  placeholder="Nome da categoria (ex.: Miradouro Secreto, Ferry, Camping)"
+                                  value={newCatForm.label}
+                                  onChange={(e) => setNewCatForm({ ...newCatForm, label: e.target.value })}
+                                  className="df-input px-2.5 py-1.5 text-xs flex-1 min-w-[180px]"
+                                />
+                                <button
+                                  type="submit"
+                                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white shrink-0"
+                                  style={{ background: 'var(--accent)' }}
+                                >
+                                  + Adicionar
+                                </button>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-[10.5px] font-semibold mr-1" style={{ color: 'var(--muted)' }}>
+                                  Ícone:
+                                </span>
+                                {QUICK_EMOJI_CHOICES.map((em) => (
+                                  <button
+                                    key={em}
+                                    type="button"
+                                    onClick={() => setNewCatForm({ ...newCatForm, icon: em })}
+                                    className={`w-6 h-6 rounded text-xs flex items-center justify-center border ${
+                                      newCatForm.icon === em ? 'scale-110 font-bold' : 'opacity-80 hover:opacity-100'
+                                    }`}
+                                    style={
+                                      newCatForm.icon === em
+                                        ? { borderColor: 'var(--accent-bright)', background: 'var(--surface-hover)' }
+                                        : { borderColor: 'transparent' }
+                                    }
+                                  >
+                                    {em}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10.5px] font-semibold mr-1" style={{ color: 'var(--muted)' }}>
+                                  Cor do alfinete:
+                                </span>
+                                {QUICK_COLOR_CHOICES.map((hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    onClick={() => setNewCatForm({ ...newCatForm, color: hex })}
+                                    className="w-5 h-5 rounded-full border-2 transition"
+                                    style={{
+                                      background: hex,
+                                      borderColor: newCatForm.color === hex ? '#ffffff' : 'transparent',
+                                      transform: newCatForm.color === hex ? 'scale(1.18)' : 'scale(1)',
+                                    }}
+                                    aria-label={`Cor ${hex}`}
+                                  />
+                                ))}
+                              </div>
+                            </form>
+
+                            <p className="text-[10.5px] m-0" style={{ color: 'var(--muted)' }}>
+                              Dica: Enquanto este painel está aberto, clica no <b>✕</b> ao lado de qualquer categoria acima para a apagar.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 px-1 text-xs">
+                    <span className="font-semibold" style={{ color: 'var(--accent-bright)' }}>
+                      🗺️ Vista panorâmica da viagem:
+                    </span>
+                    {savedStages.map((st, idx) => {
+                      const c = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
+                      return (
+                        <span key={st.id} className="inline-flex items-center gap-1 font-medium">
+                          <i
+                            style={{
+                              display: 'inline-block',
+                              width: '10px',
+                              height: '10px',
+                              borderRadius: '99px',
+                              background: c,
+                            }}
+                          />
+                          Dia {st.day_number}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {mapClickTarget === 'walk' && selectedWaypoint && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between border"
+                  style={{ background: 'rgba(217, 119, 6, 0.14)', borderColor: '#f59e0b', color: 'var(--warn)' }}
+                >
+                  <span>
+                    🚶 Modo Circuito a Pé ativo: clica no mapa para marcar visitas/restaurante a partir de "{selectedWaypoint.name}"
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMapClickTarget('moto')}
+                    className="underline font-bold ml-2 shrink-0"
+                  >
+                    Concluir
+                  </button>
+                </div>
+              )}
+
+              <div
+                ref={mapRef}
+                className="h-[540px] w-full rounded-xl border z-0 flex-1"
+                style={{ borderColor: 'var(--line)' }}
+              ></div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Lista de Etapas Guardadas */}
+      <div className="df-card p-5 space-y-3">
+        <div className="flex justify-between items-center">
+          <button
+            type="button"
+            onClick={() => setShowSavedListCard(!showSavedListCard)}
+            className="flex items-center gap-2 text-left"
+          >
+            <h3 className="text-base font-bold m-0">
+              📋 Etapas Guardadas nesta Viagem
+            </h3>
+            <span className="df-pill">{savedStages.length}</span>
+            <span className="text-xs" style={{ color: 'var(--muted)' }}>
+              {showSavedListCard ? '▴' : '▾'}
+            </span>
+          </button>
+
+          {editingStageId && (
+            <button
+              type="button"
+              onClick={() => cancelEditing()}
+              className="text-xs font-semibold underline"
+              style={{ color: 'var(--accent-bright)' }}
+            >
+              + Nova etapa
+            </button>
+          )}
+        </div>
+
+        {showSavedListCard && (
+          savedStages.length === 0 ? (
+            <p className="text-xs" style={{ color: 'var(--muted)' }}>
+              Ainda não existem etapas guardadas nesta viagem.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {savedStages.map((st, idx) => {
+                const isBeingEdited = editingStageId === st.id;
+                const stageColor = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
+                return (
+                  <div
+                    key={st.id}
+                    className="df-input p-3.5 flex justify-between items-center text-xs transition"
+                    style={
+                      isBeingEdited
+                        ? { borderColor: 'var(--accent-bright)', borderWidth: '2px' }
+                        : undefined
+                    }
+                  >
+                    <div className="pr-2 min-w-0">
+                      <div className="flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-bright)' }}>
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            width: '9px',
+                            height: '9px',
+                            borderRadius: '99px',
+                            background: stageColor,
+                          }}
+                        />
+                        <span>
+                          Dia {st.day_number} • {st.estimated_distance_km} km
+                          {Number(st.estimated_duration_minutes) > 0
+                            ? ` • ${formatMinutesToHoursAndMinutes(st.estimated_duration_minutes)}`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="font-semibold text-sm truncate mt-0.5">{st.title}</div>
+                      <div className="truncate mt-0.5" style={{ color: 'var(--muted)' }}>
+                        {st.origin_name} → {st.destination_name}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={loadingEdit}
+                        onClick={() => handleEditStage(st)}
+                        className="px-2.5 py-1.5 rounded-lg font-semibold text-white transition"
+                        style={{ background: 'var(--accent)' }}
+                      >
+                        ✎ Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteStage(st)}
+                        title="Remover etapa"
+                        className="p-1.5 font-bold"
+                        style={{ color: 'var(--red)' }}
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+      </div>
+    </div>
+  );
+}
