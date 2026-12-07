@@ -212,6 +212,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
   const [mapViewMode, setMapViewMode] = useState('single');
   const [showBuilderCard, setShowBuilderCard] = useState(true);
+  const [showStageDetailsSection, setShowStageDetailsSection] = useState(true);
   const [showSavedListCard, setShowSavedListCard] = useState(true);
   const [stageDepartureTime, setStageDepartureTime] = useState('08:30');
   const [legDurationsMinutes, setLegDurationsMinutes] = useState(null);
@@ -1546,6 +1547,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       if (wpErr) throw wpErr;
 
       setEditingStageId(stage.id);
+      setShowStageDetailsSection(false);
       const loadedRoadType =
         stage.road_type ||
         (Number(stage.estimated_distance_km) === 0 && (!Array.isArray(stage.route_geometry) || stage.route_geometry.length === 0)
@@ -1616,6 +1618,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   function cancelEditing(resetDay = true) {
     clearPreviewStage();
     setEditingStageId(null);
+    setShowStageDetailsSection(true);
     setSelectedWaypointId(null);
     setMapClickTarget('moto');
     setRouteCoords([]);
@@ -1775,6 +1778,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
       const wasEditing = Boolean(editingStageId);
       setEditingStageId(null);
+      setShowStageDetailsSection(true);
       setSelectedWaypointId(null);
       setMapClickTarget('moto');
       setRouteCoords([]);
@@ -1839,9 +1843,9 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const viaPointsCount = waypoints.filter((w) => Boolean(w.is_via_point)).length;
 
   return (
-    <div className="space-y-5">
+    <div className={showSavedListCard ? 'space-y-5' : 'flex flex-col min-h-[calc(100vh-140px)] pb-14 space-y-4'}>
       <div
-        className="df-card p-6"
+        className={`df-card ${showSavedListCard ? 'p-6' : 'p-5 flex-1 flex flex-col'}`}
         style={editingStageId ? { borderColor: 'var(--accent-bright)' } : undefined}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1916,7 +1920,12 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         </div>
 
         {showBuilderCard && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 mt-4 pt-4 border-t" style={{ borderColor: 'var(--line)' }}>
+          <div
+            className={`grid grid-cols-1 lg:grid-cols-12 gap-5 mt-4 pt-4 border-t ${
+              !showSavedListCard ? 'flex-1' : ''
+            }`}
+            style={{ borderColor: 'var(--line)' }}
+          >
             <form onSubmit={handleSave} className="lg:col-span-5 space-y-3.5">
               {statusMsg && (
                 <div
@@ -1934,196 +1943,232 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 </div>
               )}
 
-              {/* Seletor de Modo do Dia: Mota vs. Totalmente a Pe */}
+              {/* Bloco Retrátil dos Dados Gerais da Etapa (Recolhido automaticamente ao editar para libertar espaço) */}
               <div
-                className="grid grid-cols-2 gap-1 p-1 rounded-xl border text-xs"
+                className="rounded-xl border overflow-hidden"
                 style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
-                role="group"
-                aria-label="Tipo de dia da etapa"
               >
                 <button
                   type="button"
-                  onClick={() => handleStageModeChange('motorcycle')}
-                  className={`py-1.5 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 ${
-                    !isWalkingStage ? 'text-white shadow-sm' : ''
-                  }`}
-                  style={!isWalkingStage ? { background: 'var(--accent)' } : { color: 'var(--muted)' }}
+                  onClick={() => setShowStageDetailsSection(!showStageDetailsSection)}
+                  className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs hover:opacity-90 transition"
+                  title={showStageDetailsSection ? 'Recolher dados gerais da etapa' : 'Expandir dados gerais (Título, Data, Partida/Chegada, Km)'}
                 >
-                  <span>🏍️</span>
-                  <span>Etapa de Mota</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleStageModeChange('walking')}
-                  className={`py-1.5 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 ${
-                    isWalkingStage ? 'text-white shadow-sm' : ''
-                  }`}
-                  style={isWalkingStage ? { background: '#059669' } : { color: 'var(--muted)' }}
-                >
-                  <span>🥾</span>
-                  <span>Dia a Pé / Sem Mota</span>
-                </button>
-              </div>
-
-              {isWalkingStage && (
-                <div
-                  className="px-3 py-2 rounded-xl text-[11px] border leading-relaxed"
-                  style={{ background: 'rgba(16, 185, 129, 0.1)', borderColor: 'var(--good)', color: 'var(--good)' }}
-                >
-                  <b>🥾 Modo Dia a Pé ativo:</b> Condução a 0 km. Marca no mapa o ponto de partida (ex.: Hotel/Centro) e adiciona todas as visitas, monumentos e restaurantes no <b>Roteiro a Pé</b>.
-                </div>
-              )}
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Dia Nº *</label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={form.day_number}
-                    onChange={(e) => setForm({ ...form, day_number: e.target.value })}
-                    className="df-input w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-semibold mb-1">Data</label>
-                  <input
-                    type="date"
-                    value={form.stage_date}
-                    onChange={(e) => setForm({ ...form, stage_date: e.target.value })}
-                    className="df-input w-full px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold mb-1">Título da Etapa *</label>
-                <input
-                  required
-                  placeholder="Ex.: Etapa 1 - Lisboa a Zafra"
-                  value={form.title}
-                  onChange={(e) => setForm({ ...form, title: e.target.value })}
-                  className="df-input w-full px-3 py-2 text-sm"
-                />
-              </div>
-
-              {isWalkingStage ? (
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Cidade / Zona Base *</label>
-                  <input
-                    required
-                    placeholder="Ex.: Centro Histórico de Córdoba"
-                    value={form.origin_name}
-                    onChange={(e) =>
-                      setForm({ ...form, origin_name: e.target.value, destination_name: e.target.value })
-                    }
-                    className="df-input w-full px-3 py-2 text-sm"
-                  />
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Partida *</label>
-                    <input
-                      required
-                      placeholder="Ex.: Lisboa"
-                      value={form.origin_name}
-                      onChange={(e) => setForm({ ...form, origin_name: e.target.value })}
-                      className="df-input w-full px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Chegada *</label>
-                    <input
-                      required
-                      placeholder="Ex.: Zafra"
-                      value={form.destination_name}
-                      onChange={(e) => setForm({ ...form, destination_name: e.target.value })}
-                      className="df-input w-full px-3 py-2 text-sm"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {!isWalkingStage && (
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Distância (km)</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={form.estimated_distance_km}
-                    onChange={(e) => setForm({ ...form, estimated_distance_km: e.target.value })}
-                    className="df-input w-full px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Duração Condução</label>
-                  <div className="flex items-center gap-1.5">
-                    <div className="relative flex-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={23}
-                        aria-label="Horas de condução"
-                        value={Math.floor((Number(form.estimated_duration_minutes) || 0) / 60)}
-                        onChange={(e) => {
-                          const h = Math.max(0, parseInt(e.target.value, 10) || 0);
-                          const m = Math.round((Number(form.estimated_duration_minutes) || 0) % 60);
-                          setForm({ ...form, estimated_duration_minutes: h * 60 + m });
-                        }}
-                        className="df-input w-full pl-2.5 pr-6 py-2 text-sm font-mono text-right"
-                      />
-                      <span
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold pointer-events-none"
-                        style={{ color: 'var(--muted)' }}
-                      >
-                        h
-                      </span>
-                    </div>
-                    <span className="font-bold text-xs" style={{ color: 'var(--muted)' }}>
-                      :
+                  <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                    <span className="shrink-0">{isWalkingStage ? '🥾' : '🏍️'}</span>
+                    <span className="font-bold truncate">
+                      Dia {form.day_number}
+                      {form.title ? ` — ${form.title}` : ' (Dados Gerais da Etapa)'}
                     </span>
-                    <div className="relative flex-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={59}
-                        step={5}
-                        aria-label="Minutos de condução"
-                        value={Math.round((Number(form.estimated_duration_minutes) || 0) % 60)
-                          .toString()
-                          .padStart(2, '0')}
-                        onChange={(e) => {
-                          const h = Math.floor((Number(form.estimated_duration_minutes) || 0) / 60);
-                          const m = Math.min(59, Math.max(0, parseInt(e.target.value, 10) || 0));
-                          setForm({ ...form, estimated_duration_minutes: h * 60 + m });
-                        }}
-                        className="df-input w-full pl-2.5 pr-7 py-2 text-sm font-mono text-right"
-                      />
+                    {!showStageDetailsSection && !isWalkingStage && Number(form.estimated_distance_km) > 0 && (
                       <span
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold pointer-events-none"
-                        style={{ color: 'var(--muted)' }}
+                        className="shrink-0 text-[10.5px] font-mono px-1.5 py-0.5 rounded"
+                        style={{ background: 'var(--surface)', color: 'var(--accent-bright)' }}
                       >
-                        m
+                        {form.estimated_distance_km} km · {formatMinutesToHoursAndMinutes(form.estimated_duration_minutes)}
                       </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] font-semibold shrink-0" style={{ color: 'var(--accent-bright)' }}>
+                    {showStageDetailsSection ? '▴ Recolher' : '▾ Editar dados'}
+                  </span>
+                </button>
+
+                {showStageDetailsSection && (
+                  <div className="p-3 pt-2 border-t space-y-2.5" style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}>
+                    {/* Seletor de Modo do Dia: Mota vs. Totalmente a Pe */}
+                    <div
+                      className="grid grid-cols-2 gap-1 p-1 rounded-xl border text-xs"
+                      style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+                      role="group"
+                      aria-label="Tipo de dia da etapa"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleStageModeChange('motorcycle')}
+                        className={`py-1 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 ${
+                          !isWalkingStage ? 'text-white shadow-sm' : ''
+                        }`}
+                        style={!isWalkingStage ? { background: 'var(--accent)' } : { color: 'var(--muted)' }}
+                      >
+                        <span>🏍️</span>
+                        <span>Etapa de Mota</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStageModeChange('walking')}
+                        className={`py-1 px-2 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 ${
+                          isWalkingStage ? 'text-white shadow-sm' : ''
+                        }`}
+                        style={isWalkingStage ? { background: '#059669' } : { color: 'var(--muted)' }}
+                      >
+                        <span>🥾</span>
+                        <span>Dia a Pé / Sem Mota</span>
+                      </button>
+                    </div>
+
+                    {isWalkingStage && (
+                      <div
+                        className="px-2.5 py-1.5 rounded-xl text-[11px] border leading-relaxed"
+                        style={{ background: 'rgba(16, 185, 129, 0.1)', borderColor: 'var(--good)', color: 'var(--good)' }}
+                      >
+                        <b>🥾 Modo Dia a Pé ativo:</b> Condução a 0 km. Marca no mapa o ponto de partida (ex.: Hotel/Centro) e adiciona todas as visitas, monumentos e restaurantes no <b>Roteiro a Pé</b>.
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-0.5">Dia Nº *</label>
+                        <input
+                          type="number"
+                          min="1"
+                          required
+                          value={form.day_number}
+                          onChange={(e) => setForm({ ...form, day_number: e.target.value })}
+                          className="df-input w-full px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-[11px] font-semibold mb-0.5">Data</label>
+                        <input
+                          type="date"
+                          value={form.stage_date}
+                          onChange={(e) => setForm({ ...form, stage_date: e.target.value })}
+                          className="df-input w-full px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-0.5">Título da Etapa *</label>
+                      <input
+                        required
+                        placeholder="Ex.: Etapa 1 - Lisboa a Zafra"
+                        value={form.title}
+                        onChange={(e) => setForm({ ...form, title: e.target.value })}
+                        className="df-input w-full px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+
+                    {isWalkingStage ? (
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-0.5">Cidade / Zona Base *</label>
+                        <input
+                          required
+                          placeholder="Ex.: Centro Histórico de Córdoba"
+                          value={form.origin_name}
+                          onChange={(e) =>
+                            setForm({ ...form, origin_name: e.target.value, destination_name: e.target.value })
+                          }
+                          className="df-input w-full px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-semibold mb-0.5">Partida *</label>
+                          <input
+                            required
+                            placeholder="Ex.: Lisboa"
+                            value={form.origin_name}
+                            onChange={(e) => setForm({ ...form, origin_name: e.target.value })}
+                            className="df-input w-full px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold mb-0.5">Chegada *</label>
+                          <input
+                            required
+                            placeholder="Ex.: Zafra"
+                            value={form.destination_name}
+                            onChange={(e) => setForm({ ...form, destination_name: e.target.value })}
+                            className="df-input w-full px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {!isWalkingStage && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-0.5">Distância (km)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={form.estimated_distance_km}
+                          onChange={(e) => setForm({ ...form, estimated_distance_km: e.target.value })}
+                          className="df-input w-full px-2.5 py-1.5 text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-0.5">Duração Condução</label>
+                        <div className="flex items-center gap-1">
+                          <div className="relative flex-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={23}
+                              aria-label="Horas de condução"
+                              value={Math.floor((Number(form.estimated_duration_minutes) || 0) / 60)}
+                              onChange={(e) => {
+                                const h = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                const m = Math.round((Number(form.estimated_duration_minutes) || 0) % 60);
+                                setForm({ ...form, estimated_duration_minutes: h * 60 + m });
+                              }}
+                              className="df-input w-full pl-2 pr-5 py-1.5 text-xs font-mono text-right"
+                            />
+                            <span
+                              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold pointer-events-none"
+                              style={{ color: 'var(--muted)' }}
+                            >
+                              h
+                            </span>
+                          </div>
+                          <span className="font-bold text-xs" style={{ color: 'var(--muted)' }}>
+                            :
+                          </span>
+                          <div className="relative flex-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={59}
+                              step={5}
+                              aria-label="Minutos de condução"
+                              value={Math.round((Number(form.estimated_duration_minutes) || 0) % 60)
+                                .toString()
+                                .padStart(2, '0')}
+                              onChange={(e) => {
+                                const h = Math.floor((Number(form.estimated_duration_minutes) || 0) / 60);
+                                const m = Math.min(59, Math.max(0, parseInt(e.target.value, 10) || 0));
+                                setForm({ ...form, estimated_duration_minutes: h * 60 + m });
+                              }}
+                              className="df-input w-full pl-2 pr-6 py-1.5 text-xs font-mono text-right"
+                            />
+                            <span
+                              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold pointer-events-none"
+                              style={{ color: 'var(--muted)' }}
+                            >
+                              m
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    )}
+
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-0.5">
+                        {isWalkingStage ? 'Notas Gerais do Dia a Pé' : 'Alertas ZBE / Trânsito'}
+                      </label>
+                      <input
+                        placeholder="Ex.: ZBE ativa no centro de Granada"
+                        value={form.traffic_zbe_alerts}
+                        onChange={(e) => setForm({ ...form, traffic_zbe_alerts: e.target.value })}
+                        className="df-input w-full px-2.5 py-1.5 text-xs"
+                      />
                     </div>
                   </div>
-                </div>
-              </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold mb-1">
-                  {isWalkingStage ? 'Notas Gerais do Dia a Pé' : 'Alertas ZBE / Trânsito'}
-                </label>
-                <input
-                  placeholder="Ex.: ZBE ativa no centro de Granada"
-                  value={form.traffic_zbe_alerts}
-                  onChange={(e) => setForm({ ...form, traffic_zbe_alerts: e.target.value })}
-                  className="df-input w-full px-3 py-2 text-sm"
-                />
+                )}
               </div>
 
               {/* Lista de Pontos da Etapa + Controlo de Tracado + Desfazer */}
@@ -2285,7 +2330,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                   </div>
 
                   {waypoints.length > 0 && (
-                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                    <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
                       {waypoints.map((w) => {
                         const isSelected = w.id === selectedWaypointId;
                         const isVia = Boolean(w.is_via_point);
@@ -2692,7 +2737,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                         Adiciona visitas, monumentos ou o almoço reservado entre a chegada e o regresso às motas.
                       </p>
                     ) : (
-                      <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
                         {(selectedWaypoint.sub_itinerary || []).length > 1 && (
                           <div className="text-[10px] flex items-center gap-1 px-0.5" style={{ color: 'var(--muted)' }}>
                             <span>↕️ Arrasta o número do talão para reordenar o circuito a pé</span>
@@ -3248,7 +3293,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
               <div
                 ref={mapRef}
-                className="h-[540px] w-full rounded-xl border z-0 flex-1"
+                className={`${showSavedListCard ? 'h-[540px]' : 'min-h-[620px] h-full'} w-full rounded-xl border z-0 flex-1`}
                 style={{ borderColor: 'var(--line)' }}
               ></div>
             </div>
@@ -3256,20 +3301,36 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         )}
       </div>
 
-      {/* Lista de Etapas Guardadas */}
-      <div className="df-card p-5 space-y-3">
-        <div className="flex justify-between items-center">
+      {/* Lista de Etapas Guardadas (ancorada no fundo do monitor quando recolhida) */}
+      <div
+        className={
+          showSavedListCard
+            ? 'df-card p-5 space-y-3'
+            : 'fixed bottom-0 left-0 right-0 z-40 px-4 py-2.5 border-t shadow-lg backdrop-blur-md'
+        }
+        style={
+          !showSavedListCard
+            ? { background: 'var(--surface)', borderColor: 'var(--line)' }
+            : undefined
+        }
+      >
+        <div className={`flex justify-between items-center ${!showSavedListCard ? 'max-w-7xl mx-auto' : ''}`}>
           <button
             type="button"
             onClick={() => setShowSavedListCard(!showSavedListCard)}
             className="flex items-center gap-2 text-left"
+            title={
+              showSavedListCard
+                ? 'Recolher lista de etapas para o fundo do ecrã e expandir o mapa/editor'
+                : 'Expandir lista completa de etapas guardadas'
+            }
           >
-            <h3 className="text-base font-bold m-0">
+            <h3 className={`${showSavedListCard ? 'text-base' : 'text-sm'} font-bold m-0`}>
               📋 Etapas Guardadas nesta Viagem
             </h3>
             <span className="df-pill">{savedStages.length}</span>
-            <span className="text-xs" style={{ color: 'var(--muted)' }}>
-              {showSavedListCard ? '▴' : '▾'}
+            <span className="text-xs font-semibold" style={{ color: 'var(--accent-bright)' }}>
+              {showSavedListCard ? '▾ Recolher para o fundo' : '▴ Expandir lista'}
             </span>
           </button>
 
