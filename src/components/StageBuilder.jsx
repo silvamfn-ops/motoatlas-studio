@@ -247,6 +247,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
     estimated_distance_km: 0,
     estimated_duration_minutes: 0,
     traffic_zbe_alerts: '',
+    editorial_narrative: '',
     road_type: 'motorcycle',
   });
 
@@ -1885,6 +1886,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
         estimated_distance_km: stage.estimated_distance_km ?? 0,
         estimated_duration_minutes: stage.estimated_duration_minutes ?? 0,
         traffic_zbe_alerts: stage.traffic_zbe_alerts || '',
+        editorial_narrative: stage.editorial_narrative || '',
         road_type: loadedRoadType,
       });
 
@@ -1960,6 +1962,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
       estimated_distance_km: 0,
       estimated_duration_minutes: 0,
       traffic_zbe_alerts: '',
+      editorial_narrative: '',
       road_type: 'motorcycle',
     });
   }
@@ -2006,6 +2009,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
         route_geometry: !isWalk && routeCoords.length > 0 ? routeCoords : null,
         base_route_geometry: !isWalk ? effectiveBase : null,
         traffic_zbe_alerts: form.traffic_zbe_alerts.trim() || null,
+        editorial_narrative: (form.editorial_narrative || '').trim() || null,
         road_type: form.road_type || 'motorcycle',
       };
 
@@ -2525,6 +2529,27 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                         value={form.traffic_zbe_alerts}
                         onChange={(e) => setForm({ ...form, traffic_zbe_alerts: e.target.value })}
                         className="df-input w-full px-2.5 py-1.5 text-xs"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-0.5">
+                        <label className="text-[11px] font-semibold flex items-center gap-1">
+                          <span>📝</span>
+                          <span>Texto Introdutório do Dia (Roteiro &amp; Tour)</span>
+                        </label>
+                        <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+                          {(form.editorial_narrative || '').trim()
+                            ? `${(form.editorial_narrative || '').trim().split(/\s+/).length} palavras`
+                            : '0 palavras'}
+                        </span>
+                      </div>
+                      <textarea
+                        rows={4}
+                        placeholder="Crónica de abertura desta etapa para o roteiro impresso e MotoAtlas Tour (ex.: enquadramento da região, estradas emblemáticas, o que esperar ao longo do dia)..."
+                        value={form.editorial_narrative}
+                        onChange={(e) => setForm({ ...form, editorial_narrative: e.target.value })}
+                        className="df-input w-full px-2.5 py-1.5 text-xs leading-relaxed"
                       />
                     </div>
                   </div>
@@ -3814,10 +3839,21 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                         )}
                       </div>
                       <div className="font-semibold text-sm truncate mt-0.5">{st.title}</div>
-                      <div className="truncate mt-0.5" style={{ color: 'var(--muted)' }}>
-                        {st.road_type === 'walking' || st.origin_name === st.destination_name
-                          ? `📍 ${st.origin_name}`
-                          : `${st.origin_name} → ${st.destination_name}`}
+                      <div className="truncate mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
+                        <span className="truncate">
+                          {st.road_type === 'walking' || st.origin_name === st.destination_name
+                            ? `📍 ${st.origin_name}`
+                            : `${st.origin_name} → ${st.destination_name}`}
+                        </span>
+                        {st.editorial_narrative && (
+                          <span
+                            title="Esta etapa já tem texto introdutório redigido"
+                            className="shrink-0 text-[10px] px-1.5 py-0.2 rounded font-semibold"
+                            style={{ background: 'rgba(16,185,129,0.12)', color: 'var(--good)' }}
+                          >
+                            📝 Intro
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">

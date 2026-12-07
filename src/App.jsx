@@ -12,7 +12,7 @@ import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 
 applyMagicLinkIfPresent();
 
@@ -61,6 +61,10 @@ export default function App() {
   const [trips, setTrips] = useState([]);
   const [selectedTripId, setSelectedTripId] = useState(() => localStorage.getItem('ma_selected_trip') || '');
   const [deletingTrip, setDeletingTrip] = useState(false);
+  const [showTripIntroEditor, setShowTripIntroEditor] = useState(false);
+  const [tripTaglineInput, setTripTaglineInput] = useState('');
+  const [tripIntroInput, setTripIntroInput] = useState('');
+  const [savingTripIntro, setSavingTripIntro] = useState(false);
   const [tripStats, setTripStats] = useState({
     stagesCount: 0,
     totalKm: 0,
@@ -382,6 +386,37 @@ export default function App() {
   }
 
   const selectedTrip = trips.find((t) => t.id === selectedTripId) || null;
+
+  useEffect(() => {
+    setTripTaglineInput(selectedTrip?.tagline || '');
+    setTripIntroInput(selectedTrip?.intro_narrative || '');
+  }, [selectedTrip?.id, selectedTrip?.tagline, selectedTrip?.intro_narrative]);
+
+  async function handleSaveTripIntro(e) {
+    e.preventDefault();
+    if (!selectedTrip || !supabase) return;
+    setSavingTripIntro(true);
+    try {
+      const payload = {
+        tagline: tripTaglineInput.trim() || null,
+        intro_narrative: tripIntroInput.trim() || null,
+      };
+      const { error } = await supabase
+        .from('trips')
+        .update(payload)
+        .eq('id', selectedTrip.id);
+      if (error) throw error;
+
+      setTrips((prev) =>
+        prev.map((t) => (t.id === selectedTrip.id ? { ...t, ...payload } : t))
+      );
+      showToast('Texto introdutório da viagem guardado!');
+    } catch (err) {
+      alert('Erro ao guardar texto introdutório: ' + (err.message || err));
+    } finally {
+      setSavingTripIntro(false);
+    }
+  }
   const totalHours = Math.floor(tripStats.totalMinutes / 60);
   const remMins = tripStats.totalMinutes % 60;
 
@@ -973,6 +1008,24 @@ export default function App() {
                 {selectedTrip && (
                   <button
                     type="button"
+                    onClick={() => setShowTripIntroEditor(!showTripIntroEditor)}
+                    title="Editar texto introdutório geral da viagem para o roteiro impresso e MotoAtlas Tour"
+                    className="df-input px-2.5 h-8 flex items-center gap-1.5 text-xs font-semibold transition hover:opacity-90"
+                    style={
+                      showTripIntroEditor || selectedTrip.intro_narrative
+                        ? { borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                        : undefined
+                    }
+                  >
+                    <span>📖</span>
+                    <span className="hidden sm:inline">
+                      {selectedTrip.intro_narrative ? 'Introdução ✓' : 'Introdução'}
+                    </span>
+                  </button>
+                )}
+                {selectedTrip && (
+                  <button
+                    type="button"
                     disabled={deletingTrip}
                     onClick={handleDeleteCurrentTrip}
                     title="Apagar viagem selecionada"
@@ -986,6 +1039,76 @@ export default function App() {
               </div>
             </div>
           </div>
+
+          {/* Editor do Texto Introdutório da Viagem (Roteiro Impresso & MotoAtlas Tour) */}
+          {selectedTrip && showTripIntroEditor && (
+            <form
+              onSubmit={handleSaveTripIntro}
+              className="p-4 rounded-2xl border space-y-3"
+              style={{ background: 'var(--surface-2)', borderColor: 'var(--accent-bright)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold m-0 flex items-center gap-1.5">
+                    <span>📖</span>
+                    <span>Texto Introdutório da Viagem (Capa do Roteiro &amp; MotoAtlas Tour)</span>
+                  </h3>
+                  <p className="text-[11px] m-0 mt-0.5" style={{ color: 'var(--muted)' }}>
+                    Apresentação geral da expedição, espírito da rota e notas de abertura para os participantes.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTripIntroEditor(false)}
+                  className="df-input px-2.5 py-1 text-xs font-semibold"
+                >
+                  ▴ Fechar
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">
+                  Subtítulo / Lema da Expedição (opcional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex.: Pelas serras, vales e cidades históricas do sul peninsular"
+                  value={tripTaglineInput}
+                  onChange={(e) => setTripTaglineInput(e.target.value)}
+                  className="df-input w-full px-3 py-1.5 text-xs"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-semibold">
+                    Texto Introdutório da Viagem
+                  </label>
+                  <span className="text-[10.5px] font-mono" style={{ color: 'var(--muted)' }}>
+                    {tripIntroInput.trim() ? `${tripIntroInput.trim().split(/\s+/).length} palavras` : '0 palavras'} • {tripIntroInput.length} car.
+                  </span>
+                </div>
+                <textarea
+                  rows={5}
+                  placeholder="Escreve aqui o texto de abertura que figurará no início do roteiro impresso e no ecrã inicial do MotoAtlas Tour..."
+                  value={tripIntroInput}
+                  onChange={(e) => setTripIntroInput(e.target.value)}
+                  className="df-input w-full px-3 py-2 text-xs leading-relaxed"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="submit"
+                  disabled={savingTripIntro}
+                  className="px-4 py-1.5 rounded-xl text-xs font-semibold text-white shadow-sm disabled:opacity-50"
+                  style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
+                >
+                  {savingTripIntro ? 'A guardar...' : '💾 Guardar Texto Introdutório da Viagem'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* Cartões KPI estilo DuoFin 2 (ocultos no modo Básico para dar 100% de ecrã ao mapa/editor) */}
           {selectedTripId && summaryLevel === 'detailed' && (
