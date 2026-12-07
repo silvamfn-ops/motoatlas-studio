@@ -256,3 +256,12 @@ DROP POLICY IF EXISTS "Authenticated users delete vault files" ON storage.object
 CREATE POLICY "Authenticated users delete vault files"
   ON storage.objects FOR DELETE TO authenticated
   USING (bucket_id = 'mototour-vault');
+
+-- ----------------------------------------------------------------------------
+-- 10. PRIVILÉGIOS DE ESQUEMA E TABELAS (Evita erro "permission denied")
+-- ----------------------------------------------------------------------------
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO authenticated;

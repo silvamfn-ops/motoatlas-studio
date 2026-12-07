@@ -156,7 +156,7 @@ function parseKmlString(kmlText) {
   return { routePoints, extractedPins };
 }
 
-export default function StageBuilder({ tripId, onDataChanged }) {
+export default function StageBuilder({ tripId, summaryLevel = 'detailed', onDataChanged }) {
   const supabase = getSupabaseClient();
   const mapRef = useRef(null);
   const mapInstance = useRef(null);
@@ -1183,7 +1183,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       clearTimeout(t1);
       clearTimeout(t2);
     };
-  }, [showSavedListCard, showStageDetailsSection]);
+  }, [showSavedListCard, showStageDetailsSection, summaryLevel]);
 
   useEffect(() => {
     if (!layerGroup.current || !mapInstance.current) return;

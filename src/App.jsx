@@ -12,7 +12,7 @@ import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '2.0.0';
 
 applyMagicLinkIfPresent();
 
@@ -52,8 +52,10 @@ export default function App() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authFeedback, setAuthFeedback] = useState(null);
 
-  const [themeMode, setThemeMode] = useState(() => localStorage.getItem('ma_theme_mode') || 'dark');
+  const [themeMode, setThemeMode] = useState(() => localStorage.getItem('ma_theme_mode') || 'light');
   const [navOrientation, setNavOrientation] = useState(() => localStorage.getItem('ma_nav_orientation') || 'horizontal');
+  const [summaryLevel, setSummaryLevel] = useState(() => localStorage.getItem('ma_summary_level') || 'detailed');
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
 
   const [trips, setTrips] = useState([]);
@@ -103,6 +105,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('ma_nav_orientation', navOrientation);
   }, [navOrientation]);
+
+  useEffect(() => {
+    localStorage.setItem('ma_summary_level', summaryLevel);
+  }, [summaryLevel]);
 
   function cycleThemeQuickly() {
     const order = ['dark', 'light', 'auto'];
@@ -617,29 +623,28 @@ export default function App() {
   }
 
   const navItems = [
-    { id: 'resumo', icon: '🗺️', label: 'Etapas & Mapa', hint: 'Traçado GPX/KMZ, paragens e roteiros a pé' },
-    { id: 'cultural', icon: '🏛️', label: 'Fichas IA', hint: 'Monumentos e pontos de interesse' },
-    { id: 'vault', icon: '🎟️', label: 'Cofre & Hotéis', hint: 'Bilhetes, QR e alojamentos' },
-    { id: 'comitiva', icon: '👥', label: 'Comitiva & Convites', hint: 'Viajantes, motas, SOS e convites Road/Tour' },
-    { id: 'dados', icon: '⚙️', label: 'Dados & Sync', hint: 'Tema, disposição e sincronização' },
+    { id: 'resumo', icon: '🗺️', label: 'Etapas & Mapa', shortLabel: 'Etapas', hint: 'Traçado GPX/KMZ, paragens e roteiros a pé', mobilePrimary: true },
+    { id: 'cultural', icon: '🏛️', label: 'Fichas IA', shortLabel: 'Cultura', hint: 'Monumentos e pontos de interesse', mobilePrimary: true },
+    { id: 'vault', icon: '🎟️', label: 'Cofre & Hotéis', shortLabel: 'Cofre', hint: 'Bilhetes, QR e alojamentos', mobilePrimary: true },
+    { id: 'comitiva', icon: '👥', label: 'Comitiva & Convites', shortLabel: 'Comitiva', hint: 'Viajantes, motas, SOS e convites Road/Tour', mobilePrimary: false },
+    { id: 'dados', icon: '⚙️', label: 'Dados & Sync', shortLabel: 'Dados', hint: 'Tema, disposição e sincronização', mobilePrimary: false },
   ];
 
   const isVerticalNav = navOrientation === 'vertical';
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <header
-        className="sticky top-0 z-30 backdrop-blur border-b"
-        style={{ background: 'var(--header-bg)', borderColor: 'var(--line)' }}
-      >
-        <div className={`${isFullscreen || isVerticalNav ? 'max-w-full px-6' : 'max-w-7xl px-6'} mx-auto py-2.5 flex items-center justify-between gap-4`}>
+    <div className="min-h-screen flex flex-col pb-16 md:pb-0">
+      <header className="df2-header sticky top-0 z-30">
+        <div className={`${isFullscreen || isVerticalNav ? 'max-w-full px-5' : 'max-w-7xl px-5'} mx-auto py-3.5 flex items-center justify-between gap-3`}>
           <div className="flex items-center gap-3 min-w-0">
-            <MotoAtlasLogo size={38} />
+            <div className="df2-brandmark">
+              <MotoAtlasLogo size={38} />
+            </div>
             <div className="min-w-0">
-              <h1 className="text-lg font-extrabold tracking-tight leading-none truncate">
-                MotoAtlas<span style={{ color: 'var(--accent-bright)' }}>Studio</span>
+              <h1 className="text-lg font-extrabold tracking-tight leading-none text-white truncate">
+                MotoAtlas<span style={{ color: '#e1c58f' }}>Studio</span>
               </h1>
-              <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--muted)' }}>
+              <p className="text-[11.5px] truncate mt-1 m-0" style={{ color: '#d6e2ee' }}>
                 O teu roteiro, sob controlo.
               </p>
             </div>
@@ -648,8 +653,7 @@ export default function App() {
           {!isVerticalNav && (
             <nav
               aria-label="Navegação principal"
-              className="flex items-center gap-1.5 p-1 rounded-xl border"
-              style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+              className="hidden md:flex items-center gap-1.5 flex-wrap"
             >
               {navItems.map((item) => {
                 const active = activeTab === item.id;
@@ -658,13 +662,15 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-                      active ? 'text-white shadow-sm' : ''
-                    }`}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition"
                     style={
                       active
-                        ? { background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }
-                        : { color: 'var(--muted)' }
+                        ? { background: '#e1c58f', color: '#11253c', border: '1px solid #e1c58f' }
+                        : {
+                            background: 'rgba(255, 255, 255, 0.08)',
+                            color: '#e2ebf5',
+                            border: '1px solid rgba(255, 255, 255, 0.16)',
+                          }
                     }
                   >
                     <span>{item.icon}</span>
@@ -675,23 +681,23 @@ export default function App() {
             </nav>
           )}
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={toggleNavOrientation}
-              className="df-input px-2.5 h-9 flex items-center gap-1.5 text-xs font-semibold hover:opacity-85"
+              className="df2-header-btn hidden md:flex px-2.5 h-8 items-center gap-1.5 text-xs font-semibold"
               title="Alternar barra de separadores entre Horizontal (Topo) e Vertical (Lateral)"
               aria-label="Alternar orientação dos separadores"
             >
               <span>{isVerticalNav ? '◫' : '☰'}</span>
-              <span className="hidden xl:inline">{isVerticalNav ? 'Menu Topo' : 'Menu Lateral'}</span>
+              <span className="hidden xl:inline">{isVerticalNav ? 'Topo' : 'Lateral'}</span>
             </button>
 
             <button
               type="button"
               onClick={cycleThemeQuickly}
-              className="df-input w-9 h-9 flex items-center justify-center text-sm hover:opacity-85"
-              title="Alternar tema (Escuro / Claro / Automático)"
+              className="df2-header-btn w-8 h-8 flex items-center justify-center text-sm"
+              title="Alternar tema (Claro / Escuro / Automático)"
               aria-label="Alternar tema"
             >
               {themeMode === 'light' ? '☀️' : themeMode === 'dark' ? '🌙' : '🌓'}
@@ -700,7 +706,7 @@ export default function App() {
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="df-input w-9 h-9 flex items-center justify-center text-sm hover:opacity-85"
+              className="df2-header-btn hidden sm:flex w-8 h-8 items-center justify-center text-sm"
               title="Alternar Ecrã Inteiro"
               aria-label="Alternar ecrã inteiro"
             >
@@ -710,7 +716,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleCopyMagicLink}
-              className="df-input px-2.5 h-9 flex items-center gap-1.5 text-xs font-semibold hover:opacity-85"
+              className="df2-header-btn hidden sm:flex px-2.5 h-8 items-center gap-1.5 text-xs font-semibold"
               title="Copiar link rápido para sincronizar outro PC"
             >
               <span>{copiedLink ? '✅' : '🔗'}</span>
@@ -718,8 +724,7 @@ export default function App() {
             </button>
 
             <span
-              className="df-pill"
-              style={{ color: 'var(--good)', borderColor: 'rgba(16, 185, 129, 0.35)' }}
+              className="df2-version-badge"
               title={`Ligado como ${session.user.email} · v${APP_VERSION}`}
             >
               ● Cloud
@@ -728,7 +733,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => supabase.auth.signOut()}
-              className="df-input px-2.5 h-9 flex items-center gap-1 text-xs font-semibold hover:opacity-85"
+              className="df2-header-btn px-2.5 h-8 flex items-center gap-1 text-xs font-semibold"
               title={`Terminar sessão (${session.user.email})`}
             >
               <span>🚪</span>
@@ -738,11 +743,101 @@ export default function App() {
         </div>
       </header>
 
+      {/* Barra de Navegação Inferior Mobile (< 768px) estilo DuoFin 2 */}
+      <div
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t px-2 py-1.5 flex items-center justify-around shadow-lg"
+        style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+      >
+        {navItems
+          .filter((item) => item.mobilePrimary)
+          .map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileMoreOpen(false);
+                }}
+                className="flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition"
+                style={
+                  active
+                    ? { background: 'var(--surface-hover)', color: 'var(--accent)' }
+                    : { color: 'var(--muted)' }
+                }
+              >
+                <span className="text-base leading-tight">{item.icon}</span>
+                <span>{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        <button
+          type="button"
+          onClick={() => setMobileMoreOpen(!mobileMoreOpen)}
+          className="flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition"
+          style={
+            mobileMoreOpen || activeTab === 'comitiva' || activeTab === 'dados'
+              ? { background: 'var(--surface-hover)', color: 'var(--accent)' }
+              : { color: 'var(--muted)' }
+          }
+        >
+          <span className="text-base leading-tight">☰</span>
+          <span>Mais</span>
+        </button>
+      </div>
+
+      {/* Gaveta deslizante Mobile "Mais" estilo DuoFin 2 */}
+      {mobileMoreOpen && (
+        <>
+          <div
+            onClick={() => setMobileMoreOpen(false)}
+            className="md:hidden fixed inset-0 z-40"
+            style={{ background: 'rgba(9, 18, 29, 0.55)', backdropFilter: 'blur(2px)' }}
+          />
+          <aside
+            aria-label="Mais secções"
+            className="md:hidden fixed left-0 right-0 bottom-14 z-50 border-t rounded-t-2xl p-4 shadow-2xl space-y-3"
+            style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+          >
+            <div className="w-10 h-1 rounded-full mx-auto" style={{ background: 'var(--line)' }} />
+            <div className="flex items-center justify-between">
+              <strong className="text-sm">Mais ferramentas</strong>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                className="df-input px-2.5 py-1 text-xs font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {navItems
+                .filter((item) => !item.mobilePrimary)
+                .map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMoreOpen(false);
+                    }}
+                    className="df-input p-3 flex items-center gap-2.5 text-left text-xs font-bold"
+                  >
+                    <span className="text-lg">{item.icon}</span>
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+            </div>
+          </aside>
+        </>
+      )}
+
       <div className="flex flex-1 min-h-0">
         {isVerticalNav && (
           <aside
             aria-label="Navegação lateral"
-            className="w-60 shrink-0 border-r p-4 flex flex-col justify-between gap-4"
+            className="hidden md:flex w-60 shrink-0 border-r p-4 flex-col justify-between gap-4"
             style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
           >
             <div className="space-y-1.5">
@@ -761,7 +856,7 @@ export default function App() {
                     }`}
                     style={
                       active
-                        ? { background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }
+                        ? { background: 'linear-gradient(135deg, #11253c, #1e4466)' }
                         : { color: 'var(--text)' }
                     }
                   >
@@ -796,136 +891,161 @@ export default function App() {
           </aside>
         )}
 
-        <main className={`${isFullscreen || isVerticalNav ? 'max-w-full px-6' : 'max-w-7xl px-6'} w-full mx-auto py-5 space-y-5 flex-1 min-w-0`}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <main className={`${isFullscreen || isVerticalNav ? 'max-w-full px-5' : 'max-w-7xl px-5'} w-full mx-auto py-4 space-y-4 flex-1 min-w-0`}>
+          {/* Barra de Contexto da Viagem + Controlo Segmentado Básico / Detalhado (DuoFin 2) */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <b className="text-lg truncate">
+                <b className="text-base sm:text-lg truncate">
                   {selectedTrip ? selectedTrip.title : 'Nenhuma viagem selecionada'}
                 </b>
                 {selectedTrip && (
                   <span className="df-pill">🏍️ Planeamento</span>
                 )}
               </div>
-              {selectedTrip && (
+              {selectedTrip && summaryLevel === 'detailed' && (
                 <div className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
                   {tripStats.stagesCount} etapas • {tripStats.totalKm} km acumulados ({totalHours}h {remMins}m estimados)
                 </div>
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => stepTrip(1)}
-                className="df-input w-8 h-8 flex items-center justify-center font-bold"
-                title="Viagem anterior"
-              >
-                ‹
-              </button>
-              <select
-                value={selectedTripId}
-                onChange={(e) => setSelectedTripId(e.target.value)}
-                aria-label="Selecionar viagem"
-                className="df-input px-3 h-8 text-sm font-semibold min-w-[210px] max-w-[280px]"
-              >
-                {trips.length === 0 && <option value="">Sem viagens criadas</option>}
-                {trips.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => stepTrip(-1)}
-                className="df-input w-8 h-8 flex items-center justify-center font-bold"
-                title="Viagem seguinte"
-              >
-                ›
-              </button>
-              <button
-                type="button"
-                onClick={handleCreateTrip}
-                className="px-3 h-8 rounded-xl text-xs font-semibold text-white shadow-sm transition"
-                style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
-              >
-                + Nova viagem
-              </button>
-              {selectedTrip && (
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {selectedTripId && (
+                <div className="df2-segmented" role="group" aria-label="Nível de detalhe da vista">
+                  <button
+                    type="button"
+                    onClick={() => setSummaryLevel('basic')}
+                    className={`df2-seg-btn ${summaryLevel === 'basic' ? 'active' : ''}`}
+                    aria-pressed={summaryLevel === 'basic'}
+                  >
+                    Básico
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSummaryLevel('detailed')}
+                    className={`df2-seg-btn ${summaryLevel === 'detailed' ? 'active' : ''}`}
+                    aria-pressed={summaryLevel === 'detailed'}
+                  >
+                    Detalhado
+                  </button>
+                </div>
+              )}
+
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  disabled={deletingTrip}
-                  onClick={handleDeleteCurrentTrip}
-                  title="Apagar viagem selecionada"
-                  className="df-input px-2.5 h-8 flex items-center gap-1 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
-                  style={{ borderColor: 'rgba(239, 68, 68, 0.45)', color: 'var(--red)' }}
+                  onClick={() => stepTrip(1)}
+                  className="df-input w-8 h-8 flex items-center justify-center font-bold"
+                  title="Viagem anterior"
                 >
-                  <span>🗑️</span>
-                  <span>{deletingTrip ? 'A apagar...' : 'Apagar'}</span>
+                  ‹
                 </button>
-              )}
+                <select
+                  value={selectedTripId}
+                  onChange={(e) => setSelectedTripId(e.target.value)}
+                  aria-label="Selecionar viagem"
+                  className="df-input px-3 h-8 text-xs sm:text-sm font-semibold min-w-[175px] max-w-[260px]"
+                >
+                  {trips.length === 0 && <option value="">Sem viagens criadas</option>}
+                  {trips.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => stepTrip(-1)}
+                  className="df-input w-8 h-8 flex items-center justify-center font-bold"
+                  title="Viagem seguinte"
+                >
+                  ›
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateTrip}
+                  className="px-3 h-8 rounded-xl text-xs font-bold text-white shadow-sm transition"
+                  style={{ background: 'linear-gradient(135deg, #11253c, #1e4466)' }}
+                >
+                  + Nova viagem
+                </button>
+                {selectedTrip && (
+                  <button
+                    type="button"
+                    disabled={deletingTrip}
+                    onClick={handleDeleteCurrentTrip}
+                    title="Apagar viagem selecionada"
+                    className="df-input px-2.5 h-8 flex items-center gap-1 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
+                    style={{ borderColor: 'rgba(181, 71, 71, 0.45)', color: 'var(--red)' }}
+                  >
+                    <span>🗑️</span>
+                    <span className="hidden sm:inline">{deletingTrip ? 'A apagar...' : 'Apagar'}</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
-          {selectedTripId && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="df-card p-4">
+          {/* Cartões KPI estilo DuoFin 2 (ocultos no modo Básico para dar 100% de ecrã ao mapa/editor) */}
+          {selectedTripId && summaryLevel === 'detailed' && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="df2-stat df2-stat-bal p-3.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium" style={{ color: 'var(--muted)' }}>
                     Distância total
                   </span>
                   <span className="text-sm">🏍️</span>
                 </div>
-                <b className="block text-2xl font-extrabold font-mono mt-1" style={{ color: 'var(--accent-bright)' }}>
+                <b className="block text-xl font-extrabold mt-0.5" style={{ color: 'var(--accent-bright)' }}>
                   {tripStats.totalKm} km
                 </b>
-                <div className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
                   Tempo estimado: {totalHours}h {remMins}m
                 </div>
               </div>
 
-              <div className="df-card p-4">
+              <div className="df2-stat df2-stat-inc p-3.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium" style={{ color: 'var(--muted)' }}>
                     Etapas planeadas
                   </span>
                   <span className="text-sm">🗺️</span>
                 </div>
-                <b className="block text-2xl font-extrabold font-mono mt-1">
+                <b className="block text-xl font-extrabold mt-0.5">
                   {tripStats.stagesCount}
                 </b>
-                <div className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
                   Média {tripStats.stagesCount > 0 ? Math.round(tripStats.totalKm / tripStats.stagesCount) : 0} km / dia
                 </div>
               </div>
 
-              <div className="df-card p-4">
+              <div className="df2-stat df2-stat-sav p-3.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium" style={{ color: 'var(--muted)' }}>
                     Fichas culturais
                   </span>
                   <span className="text-sm">🏛️</span>
                 </div>
-                <b className="block text-2xl font-extrabold font-mono mt-1" style={{ color: 'var(--good)' }}>
+                <b className="block text-xl font-extrabold mt-0.5" style={{ color: 'var(--good)' }}>
                   {tripStats.poisCount}
                 </b>
-                <div className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
                   Monumentos e pontos de interesse
                 </div>
               </div>
 
-              <div className="df-card p-4">
+              <div className="df2-stat df2-stat-warn p-3.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium" style={{ color: 'var(--muted)' }}>
                     Cofre &amp; Hotéis
                   </span>
                   <span className="text-sm">🎟️</span>
                 </div>
-                <b className="block text-2xl font-extrabold font-mono mt-1">
+                <b className="block text-xl font-extrabold mt-0.5">
                   {tripStats.docsCount + tripStats.staysCount}
                 </b>
-                <div className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
+                <div className="text-[11px] mt-0.5" style={{ color: 'var(--muted)' }}>
                   {tripStats.docsCount} bilhetes • {tripStats.staysCount} dormidas
                 </div>
               </div>
@@ -936,10 +1056,10 @@ export default function App() {
             <div className="space-y-4">
               <div className="df-card p-5 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold m-0">🎨 Aparência &amp; Disposição (Este PC)</h2>
+                  <h2 className="text-base font-bold m-0">🎨 Aparência &amp; Disposição (Estilo DuoFin 2)</h2>
                   <span className="df-pill">Local</span>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-xs font-semibold mb-1.5">Tema da interface</label>
                     <select
@@ -947,9 +1067,20 @@ export default function App() {
                       onChange={(e) => setThemeMode(e.target.value)}
                       className="df-input w-full px-3 py-2.5 text-sm"
                     >
-                      <option value="dark">Escuro (Cores Honda NC750X)</option>
-                      <option value="light">Claro (Alta visibilidade diurna)</option>
+                      <option value="light">Claro (Estilo DuoFin 2)</option>
+                      <option value="dark">Escuro (Noturno)</option>
                       <option value="auto">Automático (Seguir o Windows)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1.5">Nível de detalhe no topo</label>
+                    <select
+                      value={summaryLevel}
+                      onChange={(e) => setSummaryLevel(e.target.value)}
+                      className="df-input w-full px-3 py-2.5 text-sm"
+                    >
+                      <option value="detailed">Detalhado (Com cartões KPI)</option>
+                      <option value="basic">Básico (Compacto — mais espaço para o mapa)</option>
                     </select>
                   </div>
                   <div>
@@ -984,7 +1115,7 @@ export default function App() {
                     type="button"
                     onClick={handleCopyMagicLink}
                     className="px-4 py-2 rounded-xl text-sm font-semibold text-white transition"
-                    style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
+                    style={{ background: 'linear-gradient(135deg, #11253c, #1e4466)' }}
                   >
                     🔗 Copiar Link Rápido para outro PC
                   </button>
@@ -1016,7 +1147,7 @@ export default function App() {
               <button
                 onClick={handleCreateTrip}
                 className="px-5 py-2.5 rounded-xl text-sm font-semibold text-white"
-                style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
+                style={{ background: 'linear-gradient(135deg, #11253c, #1e4466)' }}
               >
                 + Criar Primeira Viagem
               </button>
@@ -1024,6 +1155,7 @@ export default function App() {
           ) : activeTab === 'resumo' ? (
             <StageBuilder
               tripId={selectedTripId}
+              summaryLevel={summaryLevel}
               onDataChanged={() => loadTripStats(selectedTripId)}
             />
           ) : activeTab === 'cultural' ? (
@@ -1050,12 +1182,7 @@ export default function App() {
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-xl border"
-          style={{
-            background: 'var(--surface)',
-            borderColor: 'var(--accent-bright)',
-            color: 'var(--text)',
-          }}
+          className="df2-toast fixed bottom-16 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 text-xs font-semibold"
         >
           {toastMsg}
         </div>
