@@ -1165,11 +1165,25 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     mapInstance.current = map;
 
     const ro = new ResizeObserver(() => {
-      if (mapInstance.current) mapInstance.current.invalidateSize();
+      if (mapInstance.current) mapInstance.current.invalidateSize({ animate: false });
     });
     ro.observe(mapRef.current);
     return () => ro.disconnect();
   }, [showBuilderCard]);
+
+  useEffect(() => {
+    if (!mapInstance.current) return;
+    const t1 = setTimeout(() => {
+      if (mapInstance.current) mapInstance.current.invalidateSize({ animate: false });
+    }, 60);
+    const t2 = setTimeout(() => {
+      if (mapInstance.current) mapInstance.current.invalidateSize({ animate: false });
+    }, 260);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [showSavedListCard, showStageDetailsSection]);
 
   useEffect(() => {
     if (!layerGroup.current || !mapInstance.current) return;
@@ -1926,7 +1940,12 @@ export default function StageBuilder({ tripId, onDataChanged }) {
             }`}
             style={{ borderColor: 'var(--line)' }}
           >
-            <form onSubmit={handleSave} className="lg:col-span-5 space-y-3.5">
+            <form
+              onSubmit={handleSave}
+              className={`lg:col-span-5 ${
+                !showSavedListCard ? 'flex flex-col justify-between gap-3' : 'space-y-3.5'
+              }`}
+            >
               {statusMsg && (
                 <div
                   className="p-3 rounded-xl text-xs font-medium border"
@@ -2173,7 +2192,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
               {/* Lista de Pontos da Etapa + Controlo de Tracado + Desfazer */}
               {(waypoints.length > 0 || routeHistory.length > 0 || baseRouteCoords.length > 0) && (
-                <div className="space-y-1.5">
+                <div className={!showSavedListCard ? 'flex-1 flex flex-col min-h-0 space-y-1.5' : 'space-y-1.5'}>
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]" style={{ color: 'var(--muted)' }}>
                     <span className="font-semibold">
                       Paragens &amp; Pontos ({waypoints.length}) ·{' '}
@@ -2330,7 +2349,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                   </div>
 
                   {waypoints.length > 0 && (
-                    <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-1">
+                    <div
+                      className={`space-y-1.5 overflow-y-auto pr-1 ${
+                        !showSavedListCard ? 'flex-1 min-h-[180px] max-h-[55vh]' : 'max-h-[340px]'
+                      }`}
+                    >
                       {waypoints.map((w) => {
                         const isSelected = w.id === selectedWaypointId;
                         const isVia = Boolean(w.is_via_point);
@@ -2737,7 +2760,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                         Adiciona visitas, monumentos ou o almoço reservado entre a chegada e o regresso às motas.
                       </p>
                     ) : (
-                      <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+                      <div
+                        className={`space-y-2 overflow-y-auto pr-1 ${
+                          !showSavedListCard ? 'max-h-[45vh]' : 'max-h-[320px]'
+                        }`}
+                      >
                         {(selectedWaypoint.sub_itinerary || []).length > 1 && (
                           <div className="text-[10px] flex items-center gap-1 px-0.5" style={{ color: 'var(--muted)' }}>
                             <span>↕️ Arrasta o número do talão para reordenar o circuito a pé</span>
@@ -3293,8 +3320,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
               <div
                 ref={mapRef}
-                className={`${showSavedListCard ? 'h-[540px]' : 'min-h-[620px] h-full'} w-full rounded-xl border z-0 flex-1`}
-                style={{ borderColor: 'var(--line)' }}
+                className="w-full rounded-xl border z-0 flex-1"
+                style={{
+                  borderColor: 'var(--line)',
+                  minHeight: showSavedListCard ? '540px' : 'calc(100vh - 280px)',
+                }}
               ></div>
             </div>
           </div>
