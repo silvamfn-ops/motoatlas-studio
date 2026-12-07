@@ -222,7 +222,37 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     estimated_distance_km: 0,
     estimated_duration_minutes: 0,
     traffic_zbe_alerts: '',
+    road_type: 'motorcycle',
   });
+
+  const isWalkingStage = form.road_type === 'walking';
+
+  function handleStageModeChange(nextMode) {
+    if (nextMode === 'walking') {
+      setForm((prev) => ({
+        ...prev,
+        road_type: 'walking',
+        estimated_distance_km: 0,
+        estimated_duration_minutes: 0,
+        destination_name: prev.destination_name || prev.origin_name,
+      }));
+      setRouteCoords([]);
+      setBaseRouteCoords([]);
+      setLegDurationsMinutes(null);
+      setActiveTool('moto_parking');
+      if (waypoints.length > 0) {
+        const targetId = selectedWaypointId || waypoints[0].id;
+        setSelectedWaypointId(targetId);
+        setMapClickTarget('walk');
+      }
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        road_type: 'motorcycle',
+      }));
+      setMapClickTarget('moto');
+    }
+  }
 
   useEffect(() => {
     waypointCategoriesRef.current = waypointCategories;
@@ -245,6 +275,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       setMapClickTarget('moto');
     }
   }, [selectedWaypointId]);
+
+  const stageRoadTypeRef = useRef(form.road_type);
+  useEffect(() => {
+    stageRoadTypeRef.current = form.road_type;
+  }, [form.road_type]);
 
   useEffect(() => {
     mapClickTargetRef.current = mapClickTarget;
@@ -784,34 +819,42 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       const kmFromStart = computeKmFromStart(coords, e.latlng.lat, e.latlng.lng);
       const cfg = getCategoryMeta(tool);
 
+      const isWalkDay = stageRoadTypeRef.current === 'walking';
+      const effectiveTool = isWalkDay ? 'moto_parking' : tool;
+      const effectiveCfg = getCategoryMeta(effectiveTool);
       const newId = crypto.randomUUID();
       skipFitBoundsOnceRef.current = true;
       setSelectedWaypointId(newId);
+      if (isWalkDay) {
+        setMapClickTarget('walk');
+      }
       setWaypoints((prev) =>
         [
           ...prev,
           {
             id: newId,
-            name:
-              tool === 'moto_parking'
-                ? `Estacionamento Motas #${prev.length + 1}`
-                : `${cfg.shortLabel} #${prev.length + 1}`,
-            waypoint_type: tool,
+            name: isWalkDay
+              ? `Ponto de Partida a Pé #${prev.length + 1}`
+              : effectiveTool === 'moto_parking'
+              ? `Estacionamento Motas #${prev.length + 1}`
+              : `${effectiveCfg.shortLabel} #${prev.length + 1}`,
+            waypoint_type: effectiveTool,
             latitude: e.latlng.lat,
             longitude: e.latlng.lng,
-            km_from_start: kmFromStart,
-            arrival_time: tool === 'moto_parking' ? '12:00' : '',
-            departure_time: tool === 'moto_parking' ? '15:00' : '',
-            stop_duration_minutes:
-              tool === 'moto_parking'
-                ? 120
-                : tool === 'restaurant'
-                ? 75
-                : tool === 'fuel' || tool === 'coffee_stop'
-                ? 20
-                : tool === 'viewpoint'
-                ? 15
-                : 0,
+            km_from_start: isWalkDay ? 0 : kmFromStart,
+            arrival_time: isWalkDay ? '09:30' : effectiveTool === 'moto_parking' ? '12:00' : '',
+            departure_time: isWalkDay ? '18:30' : effectiveTool === 'moto_parking' ? '15:00' : '',
+            stop_duration_minutes: isWalkDay
+              ? 480
+              : effectiveTool === 'moto_parking'
+              ? 120
+              : effectiveTool === 'restaurant'
+              ? 75
+              : effectiveTool === 'fuel' || effectiveTool === 'coffee_stop'
+              ? 20
+              : effectiveTool === 'viewpoint'
+              ? 15
+              : 0,
             is_via_point: false,
             tz_mode: 'auto',
             detected_tz_offset_minutes: detectTimezoneOffsetMinutes(e.latlng.lat, e.latlng.lng),
@@ -847,6 +890,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
           : Array.isArray(st.route_geometry)
           ? st.route_geometry
           : [];
+        const isWalkSt = st.road_type === 'walking' || (Number(st.estimated_distance_km) === 0 && pts.length === 0);
 
         if (pts.length > 0) {
           const color = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
@@ -1143,6 +1187,11 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       if (wpErr) throw wpErr;
 
       setEditingStageId(stage.id);
+      const loadedRoadType =
+        stage.road_type ||
+        (Number(stage.estimated_distance_km) === 0 && (!Array.isArray(stage.route_geometry) || stage.route_geometry.length === 0)
+          ? 'walking'
+          : 'motorcycle');
       setForm({
         day_number: stage.day_number ?? 1,
         stage_date: stage.stage_date || '',
@@ -1152,6 +1201,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         estimated_distance_km: stage.estimated_distance_km ?? 0,
         estimated_duration_minutes: stage.estimated_duration_minutes ?? 0,
         traffic_zbe_alerts: stage.traffic_zbe_alerts || '',
+        road_type: loadedRoadType,
       });
 
       const activeGeom = Array.isArray(stage.route_geometry) ? stage.route_geometry : [];
@@ -1224,6 +1274,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       estimated_distance_km: 0,
       estimated_duration_minutes: 0,
       traffic_zbe_alerts: '',
+      road_type: 'motorcycle',
     });
   }
 
@@ -1246,18 +1297,20 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       const effectiveBase =
         baseRouteCoords.length > 0 ? baseRouteCoords : routeCoords.length > 0 ? routeCoords : null;
 
+      const isWalk = form.road_type === 'walking';
       const payload = {
         trip_id: tripId,
         day_number: Number(form.day_number) || 1,
         stage_date: form.stage_date || null,
         title: form.title.trim(),
         origin_name: form.origin_name.trim(),
-        destination_name: form.destination_name.trim(),
-        estimated_distance_km: Number(form.estimated_distance_km) || 0,
-        estimated_duration_minutes: Number(form.estimated_duration_minutes) || 0,
-        route_geometry: routeCoords.length > 0 ? routeCoords : null,
-        base_route_geometry: effectiveBase,
+        destination_name: (form.destination_name.trim() || form.origin_name.trim()),
+        estimated_distance_km: isWalk ? 0 : Number(form.estimated_distance_km) || 0,
+        estimated_duration_minutes: isWalk ? 0 : Number(form.estimated_duration_minutes) || 0,
+        route_geometry: !isWalk && routeCoords.length > 0 ? routeCoords : null,
+        base_route_geometry: !isWalk ? effectiveBase : null,
         traffic_zbe_alerts: form.traffic_zbe_alerts.trim() || null,
+        road_type: form.road_type || 'motorcycle',
       };
 
       let targetStageId = editingStageId;
@@ -1375,6 +1428,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         estimated_distance_km: 0,
         estimated_duration_minutes: 0,
         traffic_zbe_alerts: '',
+        road_type: 'motorcycle',
       });
 
       setStatusMsg({
@@ -1506,6 +1560,46 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 </div>
               )}
 
+              {/* Seletor de Modo do Dia: Mota vs. Totalmente a Pe */}
+              <div
+                className="grid grid-cols-2 gap-1 p-1 rounded-xl border text-xs"
+                style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+                role="group"
+                aria-label="Tipo de dia da etapa"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleStageModeChange('motorcycle')}
+                  className={`py-1.5 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 ${
+                    !isWalkingStage ? 'text-white shadow-sm' : ''
+                  }`}
+                  style={!isWalkingStage ? { background: 'var(--accent)' } : { color: 'var(--muted)' }}
+                >
+                  <span>🏍️</span>
+                  <span>Etapa de Mota</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStageModeChange('walking')}
+                  className={`py-1.5 px-2.5 rounded-lg font-semibold transition flex items-center justify-center gap-1.5 ${
+                    isWalkingStage ? 'text-white shadow-sm' : ''
+                  }`}
+                  style={isWalkingStage ? { background: '#059669' } : { color: 'var(--muted)' }}
+                >
+                  <span>🥾</span>
+                  <span>Dia a Pé / Sem Mota</span>
+                </button>
+              </div>
+
+              {isWalkingStage && (
+                <div
+                  className="px-3 py-2 rounded-xl text-[11px] border leading-relaxed"
+                  style={{ background: 'rgba(16, 185, 129, 0.1)', borderColor: 'var(--good)', color: 'var(--good)' }}
+                >
+                  <b>🥾 Modo Dia a Pé ativo:</b> Condução a 0 km. Marca no mapa o ponto de partida (ex.: Hotel/Centro) e adiciona todas as visitas, monumentos e restaurantes no <b>Roteiro a Pé</b>.
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold mb-1">Dia Nº *</label>
@@ -1540,29 +1634,45 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              {isWalkingStage ? (
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Partida *</label>
+                  <label className="block text-xs font-semibold mb-1">Cidade / Zona Base *</label>
                   <input
                     required
-                    placeholder="Ex.: Lisboa"
+                    placeholder="Ex.: Centro Histórico de Córdoba"
                     value={form.origin_name}
-                    onChange={(e) => setForm({ ...form, origin_name: e.target.value })}
+                    onChange={(e) =>
+                      setForm({ ...form, origin_name: e.target.value, destination_name: e.target.value })
+                    }
                     className="df-input w-full px-3 py-2 text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold mb-1">Chegada *</label>
-                  <input
-                    required
-                    placeholder="Ex.: Zafra"
-                    value={form.destination_name}
-                    onChange={(e) => setForm({ ...form, destination_name: e.target.value })}
-                    className="df-input w-full px-3 py-2 text-sm"
-                  />
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Partida *</label>
+                    <input
+                      required
+                      placeholder="Ex.: Lisboa"
+                      value={form.origin_name}
+                      onChange={(e) => setForm({ ...form, origin_name: e.target.value })}
+                      className="df-input w-full px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Chegada *</label>
+                    <input
+                      required
+                      placeholder="Ex.: Zafra"
+                      value={form.destination_name}
+                      onChange={(e) => setForm({ ...form, destination_name: e.target.value })}
+                      className="df-input w-full px-3 py-2 text-sm"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
+              {!isWalkingStage && (
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold mb-1">Distância (km)</label>
@@ -1628,9 +1738,12 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                   </div>
                 </div>
               </div>
+              )}
 
               <div>
-                <label className="block text-xs font-semibold mb-1">Alertas ZBE / Trânsito</label>
+                <label className="block text-xs font-semibold mb-1">
+                  {isWalkingStage ? 'Notas Gerais do Dia a Pé' : 'Alertas ZBE / Trânsito'}
+                </label>
                 <input
                   placeholder="Ex.: ZBE ativa no centro de Granada"
                   value={form.traffic_zbe_alerts}
@@ -1668,6 +1781,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                     className="px-2.5 py-2 rounded-xl border space-y-1.5 text-[11px]"
                     style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
                   >
+                    {!isWalkingStage && (
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
                         <input
@@ -1689,6 +1803,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                         {recalculatingRoute ? '⏳...' : '🛣️ Recalcular agora'}
                       </button>
                     </div>
+                    )}
 
                     {(routeHistory.length > 0 || baseRouteCoords.length > 0) && (
                       <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
@@ -2634,15 +2749,20 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                           }}
                         />
                         <span>
-                          Dia {st.day_number} • {st.estimated_distance_km} km
-                          {Number(st.estimated_duration_minutes) > 0
-                            ? ` • ${formatMinutesToHoursAndMinutes(st.estimated_duration_minutes)}`
-                            : ''}
+                          {st.road_type === 'walking' || Number(st.estimated_distance_km) === 0
+                            ? `Dia ${st.day_number} • 🥾 Dia a Pé`
+                            : `Dia ${st.day_number} • ${st.estimated_distance_km} km${
+                                Number(st.estimated_duration_minutes) > 0
+                                  ? ` • ${formatMinutesToHoursAndMinutes(st.estimated_duration_minutes)}`
+                                  : ''
+                              }`}
                         </span>
                       </div>
                       <div className="font-semibold text-sm truncate mt-0.5">{st.title}</div>
                       <div className="truncate mt-0.5" style={{ color: 'var(--muted)' }}>
-                        {st.origin_name} → {st.destination_name}
+                        {st.road_type === 'walking' || st.origin_name === st.destination_name
+                          ? `📍 ${st.origin_name}`
+                          : `${st.origin_name} → ${st.destination_name}`}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
