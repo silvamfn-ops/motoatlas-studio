@@ -203,6 +203,9 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   const [tripPois, setTripPois] = useState([]);
   const [savedStages, setSavedStages] = useState([]);
   const [editingStageId, setEditingStageId] = useState(null);
+  const [previewStage, setPreviewStage] = useState(null);
+  const [previewWaypoints, setPreviewWaypoints] = useState([]);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
@@ -1179,16 +1182,37 @@ export default function StageBuilder({ tripId, onDataChanged }) {
       return;
     }
 
-    if (routeCoords.length > 0) {
-      L.polyline(routeCoords, { color: '#C5CCD4', weight: 8, opacity: 0.8 }).addTo(layerGroup.current);
-      const poly = L.polyline(routeCoords, { color: '#1E466E', weight: 5, opacity: 0.95 }).addTo(layerGroup.current);
+    const activePreview = Boolean(previewStage && !editingStageId);
+    const displayRouteCoords = activePreview
+      ? Array.isArray(previewStage.route_geometry)
+        ? previewStage.route_geometry
+        : []
+      : routeCoords;
+    const displayWaypoints = activePreview ? previewWaypoints : waypoints;
+
+    if (displayRouteCoords.length > 0) {
+      L.polyline(displayRouteCoords, { color: '#C5CCD4', weight: 8, opacity: 0.8 }).addTo(layerGroup.current);
+      const poly = L.polyline(displayRouteCoords, {
+        color: activePreview ? '#2563eb' : '#1E466E',
+        weight: 5,
+        opacity: 0.95,
+      }).addTo(layerGroup.current);
       if (!skipFitBoundsOnceRef.current) {
         mapInstance.current.fitBounds(poly.getBounds(), { padding: [30, 30] });
+      }
+    } else if (activePreview && displayWaypoints.length > 0 && !skipFitBoundsOnceRef.current) {
+      const wpPts = displayWaypoints
+        .filter((w) => typeof w.latitude === 'number' && typeof w.longitude === 'number')
+        .map((w) => [w.latitude, w.longitude]);
+      if (wpPts.length === 1) {
+        mapInstance.current.setView(wpPts[0], 15);
+      } else if (wpPts.length > 1) {
+        mapInstance.current.fitBounds(wpPts, { padding: [40, 40] });
       }
     }
     skipFitBoundsOnceRef.current = false;
 
-    waypoints.forEach((wp) => {
+    displayWaypoints.forEach((wp) => {
       const cfg = getCategoryMeta(wp.waypoint_type);
       const isSelected = wp.id === selectedWaypointId;
       const isVia = Boolean(wp.is_via_point);
@@ -1298,7 +1322,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
         });
       }
     });
-  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, selectedWaypointId, waypointCategories, searchPreviewPin]);
+  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, previewStage, previewWaypoints, selectedWaypointId, waypointCategories, searchPreviewPin]);
 
   function applyExtractedRoute(pts, fileName, extractedPins = []) {
     if (pts.length === 0) {
@@ -1406,7 +1430,50 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     }
   }
 
+  function clearPreviewStage() {
+    setPreviewStage(null);
+    setPreviewWaypoints([]);
+  }
+
+  async function handlePreviewStage(stage) {
+    if (editingStageId === stage.id) return;
+    if (previewStage?.id === stage.id) {
+      clearPreviewStage();
+      return;
+    }
+
+    setLoadingPreview(true);
+    setShowBuilderCard(true);
+    setMapViewMode('single');
+    setSelectedWaypointId(null);
+
+    try {
+      const { data: wpsData, error } = await supabase
+        .from('route_waypoints')
+        .select('*')
+        .eq('stage_id', stage.id)
+        .order('km_from_start', { ascending: true });
+
+      if (error) throw error;
+
+      skipFitBoundsOnceRef.current = false;
+      setPreviewStage(stage);
+      setPreviewWaypoints(
+        (wpsData || []).map((w) => ({
+          ...w,
+          sub_itinerary: Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [],
+        }))
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      console.error('Erro ao carregar pré-visualização da etapa:', err);
+    } finally {
+      setLoadingPreview(false);
+    }
+  }
+
   async function handleEditStage(stage) {
+    clearPreviewStage();
     setLoadingEdit(true);
     setStatusMsg(null);
     setSelectedWaypointId(null);
@@ -1492,6 +1559,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
   }
 
   function cancelEditing(resetDay = true) {
+    clearPreviewStage();
     setEditingStageId(null);
     setSelectedWaypointId(null);
     setMapClickTarget('moto');
@@ -1691,6 +1759,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
     if (error) alert('Erro ao remover: ' + error.message);
     else {
       if (editingStageId === stage.id) cancelEditing();
+      if (previewStage?.id === stage.id) clearPreviewStage();
       loadSavedStages();
       if (onDataChanged) onDataChanged();
     }
@@ -3071,6 +3140,44 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                 </div>
               )}
 
+              {previewStage && !editingStageId && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs font-semibold flex flex-wrap items-center justify-between gap-2 border"
+                  style={{
+                    background: 'rgba(107, 165, 216, 0.14)',
+                    borderColor: 'var(--accent-bright)',
+                  }}
+                >
+                  <span className="truncate">
+                    👁️ Pré-visualização:{' '}
+                    <b>
+                      Dia {previewStage.day_number} — {previewStage.title}
+                    </b>{' '}
+                    ({previewStage.road_type === 'walking' || Number(previewStage.estimated_distance_km) === 0
+                      ? '🥾 Dia a Pé'
+                      : `${previewStage.estimated_distance_km} km`})
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleEditStage(previewStage)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white"
+                      style={{ background: 'var(--accent)' }}
+                    >
+                      ✎ Editar esta etapa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearPreviewStage}
+                      className="df-input px-2 py-1 text-[11px] font-bold"
+                      title="Fechar pré-visualização"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div
                 ref={mapRef}
                 className="h-[540px] w-full rounded-xl border z-0 flex-1"
@@ -3119,14 +3226,25 @@ export default function StageBuilder({ tripId, onDataChanged }) {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {savedStages.map((st, idx) => {
                 const isBeingEdited = editingStageId === st.id;
+                const isBeingPreviewed = previewStage?.id === st.id && !editingStageId;
                 const stageColor = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
                 return (
                   <div
                     key={st.id}
-                    className="df-input p-3.5 flex justify-between items-center text-xs transition"
+                    onClick={() => handlePreviewStage(st)}
+                    title={
+                      isBeingPreviewed
+                        ? 'Clica para fechar a pré-visualização no mapa'
+                        : 'Clica para pré-visualizar o percurso desta etapa no mapa'
+                    }
+                    className="df-input p-3.5 flex justify-between items-center text-xs transition cursor-pointer hover:opacity-95"
                     style={
-                      isBeingEdited
-                        ? { borderColor: 'var(--accent-bright)', borderWidth: '2px' }
+                      isBeingEdited || isBeingPreviewed
+                        ? {
+                            borderColor: 'var(--accent-bright)',
+                            borderWidth: '2px',
+                            boxShadow: isBeingPreviewed ? '0 0 0 2px rgba(107, 165, 216, 0.22)' : undefined,
+                          }
                         : undefined
                     }
                   >
@@ -3150,6 +3268,14 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                                   : ''
                               }`}
                         </span>
+                        {isBeingPreviewed && (
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                            style={{ background: 'rgba(107, 165, 216, 0.2)', color: 'var(--accent-bright)' }}
+                          >
+                            👁️ No mapa
+                          </span>
+                        )}
                       </div>
                       <div className="font-semibold text-sm truncate mt-0.5">{st.title}</div>
                       <div className="truncate mt-0.5" style={{ color: 'var(--muted)' }}>
@@ -3162,7 +3288,10 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                       <button
                         type="button"
                         disabled={loadingEdit}
-                        onClick={() => handleEditStage(st)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleEditStage(st);
+                        }}
                         className="px-2.5 py-1.5 rounded-lg font-semibold text-white transition"
                         style={{ background: 'var(--accent)' }}
                       >
@@ -3170,7 +3299,10 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteStage(st)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteStage(st);
+                        }}
                         title="Remover etapa"
                         className="p-1.5 font-bold"
                         style={{ color: 'var(--red)' }}
