@@ -223,6 +223,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
   const mapChannelRef = useRef(null);
   const [showBuilderCard, setShowBuilderCard] = useState(true);
   const [showStageDetailsSection, setShowStageDetailsSection] = useState(true);
+  const [showStageIntroQuickBox, setShowStageIntroQuickBox] = useState(false);
   const [showSavedListCard, setShowSavedListCard] = useState(true);
   const [stageDepartureTime, setStageDepartureTime] = useState('08:30');
   const [legDurationsMinutes, setLegDurationsMinutes] = useState(null);
@@ -1872,6 +1873,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
 
       setEditingStageId(stage.id);
       setShowStageDetailsSection(false);
+      setShowStageIntroQuickBox(true);
       const loadedRoadType =
         stage.road_type ||
         (Number(stage.estimated_distance_km) === 0 && (!Array.isArray(stage.route_geometry) || stage.route_geometry.length === 0)
@@ -1944,6 +1946,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
     clearPreviewStage();
     setEditingStageId(null);
     setShowStageDetailsSection(true);
+    setShowStageIntroQuickBox(false);
     setSelectedWaypointId(null);
     setMapClickTarget('moto');
     setRouteCoords([]);
@@ -2106,6 +2109,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
       const wasEditing = Boolean(editingStageId);
       setEditingStageId(null);
       setShowStageDetailsSection(true);
+      setShowStageIntroQuickBox(false);
       setSelectedWaypointId(null);
       setMapClickTarget('moto');
       setRouteCoords([]);
@@ -2312,13 +2316,13 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                 className="rounded-xl border overflow-hidden"
                 style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
               >
-                <button
-                  type="button"
-                  onClick={() => setShowStageDetailsSection(!showStageDetailsSection)}
-                  className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs hover:opacity-90 transition"
-                  title={showStageDetailsSection ? 'Recolher dados gerais da etapa' : 'Expandir dados gerais (Título, Data, Partida/Chegada, Km)'}
-                >
-                  <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                <div className="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowStageDetailsSection(!showStageDetailsSection)}
+                    className="min-w-0 flex-1 flex items-center gap-1.5 text-left hover:opacity-90 transition"
+                    title={showStageDetailsSection ? 'Recolher dados gerais da etapa' : 'Expandir dados gerais (Título, Data, Partida/Chegada, Km)'}
+                  >
                     <span className="shrink-0">{isWalkingStage ? '🥾' : '🏍️'}</span>
                     <span className="font-bold truncate">
                       Dia {form.day_number}
@@ -2332,11 +2336,58 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                         {form.estimated_distance_km} km · {formatMinutesToHoursAndMinutes(form.estimated_duration_minutes)}
                       </span>
                     )}
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!showStageDetailsSection && (
+                      <button
+                        type="button"
+                        onClick={() => setShowStageIntroQuickBox(!showStageIntroQuickBox)}
+                        className="df-input px-2 py-0.5 text-[10.5px] font-semibold flex items-center gap-1"
+                        style={
+                          showStageIntroQuickBox || (form.editorial_narrative || '').trim()
+                            ? { borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                            : undefined
+                        }
+                        title="Editar o texto introdutório deste dia para o roteiro impresso e MotoAtlas Tour"
+                      >
+                        <span>📝</span>
+                        <span>{(form.editorial_narrative || '').trim() ? 'Intro Dia ✓' : '+ Intro Dia'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowStageDetailsSection(!showStageDetailsSection)}
+                      className="text-[11px] font-semibold"
+                      style={{ color: 'var(--accent-bright)' }}
+                    >
+                      {showStageDetailsSection ? '▴ Recolher' : '▾ Dados'}
+                    </button>
                   </div>
-                  <span className="text-[11px] font-semibold shrink-0" style={{ color: 'var(--accent-bright)' }}>
-                    {showStageDetailsSection ? '▴ Recolher' : '▾ Editar dados'}
-                  </span>
-                </button>
+                </div>
+
+                {!showStageDetailsSection && showStageIntroQuickBox && (
+                  <div className="p-3 pt-2 border-t space-y-1.5" style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}>
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-semibold flex items-center gap-1" style={{ color: 'var(--accent-bright)' }}>
+                        <span>📝</span>
+                        <span>Texto Introdutório do Dia {form.day_number} (Roteiro &amp; Tour)</span>
+                      </label>
+                      <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+                        {(form.editorial_narrative || '').trim()
+                          ? `${(form.editorial_narrative || '').trim().split(/\s+/).length} palavras`
+                          : '0 palavras'}
+                      </span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      placeholder="Escreve ou edita aqui a crónica introdutória deste dia para o roteiro impresso e MotoAtlas Tour..."
+                      value={form.editorial_narrative}
+                      onChange={(e) => setForm({ ...form, editorial_narrative: e.target.value })}
+                      className="df-input w-full px-2.5 py-1.5 text-xs leading-relaxed"
+                    />
+                  </div>
+                )}
 
                 {showStageDetailsSection && (
                   <div className="p-3 pt-2 border-t space-y-2.5" style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}>
@@ -2844,6 +2895,11 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                                     </span>
                                   )}
                                   {walkCount > 0 && <span>• 🚶 {walkCount} a pé</span>}
+                                  {(w.notes || '').trim() && (
+                                    <span style={{ color: 'var(--accent-bright)' }} title={w.notes}>
+                                      • 📝 Nota
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -3070,6 +3126,28 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                       <option value="manual_60">🇪🇸 Manual: Espanha (+1h)</option>
                       <option value="manual_-60">🏝️ Manual: Açores (-1h)</option>
                     </select>
+                  </div>
+
+                  {/* Texto / Descrição do Ponto para Roteiro Impresso e MotoAtlas Tour */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-semibold flex items-center gap-1">
+                        <span>📝</span>
+                        <span>Descrição / Nota do Ponto (Roteiro &amp; Tour)</span>
+                      </label>
+                      <span className="text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+                        {(selectedWaypoint.notes || '').trim()
+                          ? `${(selectedWaypoint.notes || '').trim().split(/\s+/).length} palavras`
+                          : 'Opcional'}
+                      </span>
+                    </div>
+                    <textarea
+                      rows={2}
+                      placeholder="Texto descritivo, dicas de estacionamento, história local ou recomendações sobre este ponto para o roteiro impresso e Tour..."
+                      value={selectedWaypoint.notes || ''}
+                      onChange={(e) => updateWaypointField(selectedWaypoint.id, { notes: e.target.value })}
+                      className="df-input w-full px-2.5 py-1.5 text-xs leading-relaxed"
+                    />
                   </div>
 
                   <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--line)' }}>

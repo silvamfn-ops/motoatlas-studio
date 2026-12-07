@@ -12,7 +12,7 @@ import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 
 applyMagicLinkIfPresent();
 
@@ -941,6 +941,11 @@ export default function App() {
               {selectedTrip && summaryLevel === 'detailed' && (
                 <div className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
                   {tripStats.stagesCount} etapas • {tripStats.totalKm} km acumulados ({totalHours}h {remMins}m estimados)
+                  {selectedTrip.tagline && (
+                    <span className="italic ml-2" style={{ color: 'var(--accent-bright)' }}>
+                      — “{selectedTrip.tagline}”
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -1018,8 +1023,8 @@ export default function App() {
                     }
                   >
                     <span>📖</span>
-                    <span className="hidden sm:inline">
-                      {selectedTrip.intro_narrative ? 'Introdução ✓' : 'Introdução'}
+                    <span>
+                      {selectedTrip.intro_narrative ? 'Intro Viagem ✎' : '+ Intro Viagem'}
                     </span>
                   </button>
                 )}
