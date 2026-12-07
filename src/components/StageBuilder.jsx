@@ -1075,13 +1075,13 @@ export default function StageBuilder({ tripId, onDataChanged }) {
 
   useEffect(() => {
     if (mapInstance.current || !mapRef.current) return;
-    const map = L.map(mapRef.current).setView([38.75, -8.5], 6);
+    const map = L.map(mapRef.current, { doubleClickZoom: false }).setView([38.75, -8.5], 6);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap contributors',
     }).addTo(map);
     layerGroup.current = L.layerGroup().addTo(map);
 
-    map.on('click', (e) => {
+    map.on('dblclick', (e) => {
       if (mapClickTargetRef.current === 'walk' && selectedWaypointIdRef.current) {
         const targetWpId = selectedWaypointIdRef.current;
         skipFitBoundsOnceRef.current = true;
@@ -2655,9 +2655,9 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                               ? { background: '#d97706', borderColor: '#f59e0b' }
                               : { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--text)' }
                           }
-                          title="Ativa para marcar paragens a pé clicando diretamente no mapa da cidade"
+                          title="Ativa para marcar paragens a pé fazendo duplo clique diretamente no mapa da cidade"
                         >
-                          {mapClickTarget === 'walk' ? '🎯 A clicar no mapa...' : '🗺️ Marcar no mapa'}
+                          {mapClickTarget === 'walk' ? '🎯 Duplo clique no mapa...' : '🗺️ Marcar no mapa'}
                         </button>
                         <button
                           type="button"
@@ -3196,7 +3196,7 @@ export default function StageBuilder({ tripId, onDataChanged }) {
                   style={{ background: 'rgba(217, 119, 6, 0.14)', borderColor: '#f59e0b', color: 'var(--warn)' }}
                 >
                   <span>
-                    🚶 Modo Circuito a Pé ativo: clica no mapa para marcar visitas/restaurante a partir de "{selectedWaypoint.name}"
+                    🚶 Modo Circuito a Pé ativo: faz duplo clique no mapa para marcar visitas/restaurante a partir de "{selectedWaypoint.name}"
                   </span>
                   <button
                     type="button"
