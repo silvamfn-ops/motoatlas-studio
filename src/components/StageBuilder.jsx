@@ -156,7 +156,15 @@ function parseKmlString(kmlText) {
   return { routePoints, extractedPins };
 }
 
-export default function StageBuilder({ tripId, summaryLevel = 'detailed', onDataChanged }) {
+export default function StageBuilder({
+  tripId,
+  summaryLevel = 'detailed',
+  riderProfile = null,
+  idealRefuelKm = 230,
+  totalBikeRangeKm = 290,
+  onOpenGarage = null,
+  onDataChanged,
+}) {
   const supabase = getSupabaseClient();
   const mapRef = useRef(null);
   const mapInstance = useRef(null);
@@ -234,6 +242,9 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
   const [mapSearching, setMapSearching] = useState(false);
   const [mapSearchError, setMapSearchError] = useState('');
   const [searchPreviewPin, setSearchPreviewPin] = useState(null);
+  const [nearbyFuelStations, setNearbyFuelStations] = useState([]);
+  const [searchingFuelStations, setSearchingFuelStations] = useState(false);
+  const [fuelSearchError, setFuelSearchError] = useState('');
 
   // Drag-and-drop para reordenar passos do Roteiro a Pé pelo talão numérico
   const [draggedWalkStopIdx, setDraggedWalkStopIdx] = useState(null);
@@ -623,6 +634,139 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
     setMapSearchResults([]);
   }
 
+  function getCoordinateAtKm(coords, targetKm) {
+    if (!Array.isArray(coords) || coords.length === 0) return null;
+    if (coords.length === 1 || targetKm <= 0) return coords[0];
+    let acc = 0;
+    for (let i = 1; i < coords.length; i++) {
+      const seg = haversineKm(coords[i - 1], coords[i]);
+      if (acc + seg >= targetKm) {
+        const ratio = seg > 0 ? (targetKm - acc) / seg : 0;
+        const lat = coords[i - 1][0] + (coords[i][0] - coords[i - 1][0]) * ratio;
+        const lon = coords[i - 1][1] + (coords[i][1] - coords[i - 1][1]) * ratio;
+        return [lat, lon];
+      }
+      acc += seg;
+    }
+    return coords[coords.length - 1];
+  }
+
+  async function handleSearchFuelStationsAtCriticalZone(targetKmOnStage) {
+    setSearchingFuelStations(true);
+    setFuelSearchError('');
+    setNearbyFuelStations([]);
+    try {
+      let centerPt = getCoordinateAtKm(routeCoords, targetKmOnStage);
+      if (!centerPt && waypoints.length > 0) {
+        const closestWp = waypoints.reduce((best, curr) =>
+          Math.abs((Number(curr.km_from_start) || 0) - targetKmOnStage) <
+          Math.abs((Number(best.km_from_start) || 0) - targetKmOnStage)
+            ? curr
+            : best
+        );
+        centerPt = [closestWp.latitude, closestWp.longitude];
+      }
+      if (!centerPt && form.destination_name) {
+        centerPt = await geocodePlaceName(form.destination_name);
+      }
+      if (!centerPt) {
+        setFuelSearchError('Importa um traçado GPX/KMZ ou marca pontos no mapa para localizar postos na zona.');
+        return;
+      }
+
+      const [lat, lon] = centerPt;
+      const radiusMeters = 14000; // 14 km em redor do km ideal de abastecimento
+      const overpassQuery = `[out:json][timeout:15];(node["amenity"="fuel"](around:${radiusMeters},${lat},${lon});way["amenity"="fuel"](around:${radiusMeters},${lat},${lon}););out center 12;`;
+      const res = await fetch('https://overpass-api.de/api/interpreter', {
+        method: 'POST',
+        body: overpassQuery,
+      });
+      if (!res.ok) throw new Error('Falha ao consultar postos de combustível');
+      const data = await res.json();
+      const elements = Array.isArray(data.elements) ? data.elements : [];
+
+      const parsed = elements
+        .map((el) => {
+          const stLat = el.lat ?? el.center?.lat;
+          const stLon = el.lon ?? el.center?.lon;
+          if (typeof stLat !== 'number' || typeof stLon !== 'number') return null;
+          const tags = el.tags || {};
+          const brand = tags.brand || tags.operator || '';
+          const rawName = tags.name || brand || 'Posto de Combustível';
+          const displayTitle =
+            brand && !rawName.toLowerCase().includes(brand.toLowerCase())
+              ? `${brand} — ${rawName}`
+              : rawName;
+          const locality = tags['addr:city'] || tags['addr:town'] || tags['addr:village'] || '';
+          const kmAlongRoute =
+            routeCoords.length > 0
+              ? computeKmFromStart(routeCoords, stLat, stLon)
+              : Math.round(targetKmOnStage * 10) / 10;
+          const distFromIdealKm = Math.round(haversineKm(centerPt, [stLat, stLon]) * 10) / 10;
+          return {
+            id: `${el.type}_${el.id}`,
+            name: displayTitle,
+            locality,
+            latitude: stLat,
+            longitude: stLon,
+            kmAlongRoute,
+            distFromIdealKm,
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.distFromIdealKm - b.distFromIdealKm)
+        .slice(0, 8);
+
+      if (parsed.length === 0) {
+        setFuelSearchError('Não foram encontrados postos num raio de 14 km desse ponto. Tenta pesquisar manualmente na barra do mapa.');
+      } else {
+        setNearbyFuelStations(parsed);
+        if (mapInstance.current) {
+          mapInstance.current.flyTo([lat, lon], 12, { animate: true, duration: 0.75 });
+        }
+      }
+    } catch (err) {
+      setFuelSearchError('Não foi possível obter os postos de combustível neste momento.');
+    } finally {
+      setSearchingFuelStations(false);
+    }
+  }
+
+  function handleAddSuggestedFuelStation(station) {
+    const newId = crypto.randomUUID();
+    const kmPos = routeCoords.length > 0 ? computeKmFromStart(routeCoords, station.latitude, station.longitude) : station.kmAlongRoute;
+    skipFitBoundsOnceRef.current = true;
+    setSelectedWaypointId(newId);
+    setWaypoints((prev) => {
+      const next = [
+        ...prev,
+        {
+          id: newId,
+          name: `⛽ ${station.name}${station.locality ? ` (${station.locality})` : ''}`,
+          waypoint_type: 'fuel',
+          latitude: station.latitude,
+          longitude: station.longitude,
+          km_from_start: kmPos,
+          arrival_time: '',
+          departure_time: '',
+          stop_duration_minutes: 20,
+          is_via_point: false,
+          tz_mode: 'auto',
+          detected_tz_offset_minutes: detectTimezoneOffsetMinutes(station.latitude, station.longitude),
+          manual_tz_offset_minutes: detectTimezoneOffsetMinutes(station.latitude, station.longitude),
+          sub_itinerary: [],
+          notes: `Abastecimento planeado (~${kmPos} km desde a partida).`,
+        },
+      ].sort((a, b) => a.km_from_start - b.km_from_start);
+      return applyCascadeToWaypoints(next);
+    });
+    setNearbyFuelStations([]);
+    setStatusMsg({
+      type: 'success',
+      text: `Posto "${station.name}" adicionado ao km ${kmPos} e autonomia recalculada!`,
+    });
+  }
+
   async function geocodePlaceName(placeName) {
     if (!placeName || !placeName.trim()) return null;
     try {
@@ -1010,6 +1154,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
       totalDistanceKm: form.estimated_distance_km,
       totalRidingMinutes: form.estimated_duration_minutes,
       legDurationsMinutes,
+      maxAutonomyKm: idealRefuelKm,
     });
     return res.updatedWaypoints;
   }
@@ -2607,6 +2752,152 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                 )}
               </div>
 
+              {/* Monitor Inteligente de Autonomia da Mota & Sugestão de Postos */}
+              {!isWalkingStage && (() => {
+                const stageKm = Number(form.estimated_distance_km) || 0;
+                const fuelStops = [...waypoints]
+                  .filter((w) => w.waypoint_type === 'fuel')
+                  .sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
+
+                // Verifica todos os troços sem abastecimento (0 -> 1º posto -> 2º posto -> fim da etapa)
+                const checkpoints = [
+                  { km: 0, label: form.origin_name || 'Partida' },
+                  ...fuelStops.map((f) => ({ km: Number(f.km_from_start) || 0, label: f.name })),
+                  ...(stageKm > 0 ? [{ km: stageKm, label: form.destination_name || 'Chegada' }] : []),
+                ];
+
+                let longestDryLeg = 0;
+                let criticalRefuelKm = null;
+                for (let i = 1; i < checkpoints.length; i++) {
+                  const legDist = Math.round((checkpoints[i].km - checkpoints[i - 1].km) * 10) / 10;
+                  if (legDist > longestDryLeg) {
+                    longestDryLeg = legDist;
+                  }
+                  if (legDist > idealRefuelKm && criticalRefuelKm === null) {
+                    criticalRefuelKm = Math.round((checkpoints[i - 1].km + idealRefuelKm) * 10) / 10;
+                  }
+                }
+
+                // Também verifica se algum waypoint intermédio excede o limite
+                if (criticalRefuelKm === null) {
+                  const warnWp = waypoints.find((w) => w.fuel_warning);
+                  if (warnWp) {
+                    criticalRefuelKm = Math.min(Number(warnWp.km_from_start) || idealRefuelKm, idealRefuelKm);
+                    longestDryLeg = Math.max(longestDryLeg, Number(warnWp.km_since_fuel) || idealRefuelKm + 1);
+                  }
+                }
+
+                if (stageKm === 0 && waypoints.length === 0) return null;
+
+                const needsFuel = criticalRefuelKm !== null;
+                const exceedsTotalTank = longestDryLeg > totalBikeRangeKm;
+                const bikeLabel =
+                  riderProfile?.bikeBrand || riderProfile?.bikeModel
+                    ? `${riderProfile.bikeBrand} ${riderProfile.bikeModel}`.trim()
+                    : 'Mota do Gestor';
+
+                return (
+                  <div
+                    className="p-3 rounded-xl border space-y-2 text-xs"
+                    style={
+                      needsFuel
+                        ? {
+                            background: exceedsTotalTank ? 'rgba(239, 68, 68, 0.12)' : 'rgba(245, 158, 11, 0.12)',
+                            borderColor: exceedsTotalTank ? 'var(--red)' : '#f59e0b',
+                          }
+                        : {
+                            background: 'rgba(16, 185, 129, 0.08)',
+                            borderColor: 'rgba(16, 185, 129, 0.35)',
+                          }
+                    }
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-bold" style={{ color: needsFuel ? (exceedsTotalTank ? 'var(--red)' : 'var(--warn)') : 'var(--good)' }}>
+                        <span>{needsFuel ? '⚠️' : '⛽'}</span>
+                        <span>
+                          {needsFuel
+                            ? exceedsTotalTank
+                              ? `Perigo de falta de combustível! Troço de ${longestDryLeg} km (Autonomia máx.: ${totalBikeRangeKm} km)`
+                              : `Abastecimento recomendado! Troço de ${longestDryLeg} km (Limite ideal: ${idealRefuelKm} km)`
+                            : `Autonomia OK (${bikeLabel}: máx. ${longestDryLeg} km / limite ${idealRefuelKm} km)`}
+                        </span>
+                      </div>
+
+                      {onOpenGarage && (
+                        <button
+                          type="button"
+                          onClick={onOpenGarage}
+                          className="text-[10.5px] underline font-semibold shrink-0"
+                          style={{ color: 'var(--accent-bright)' }}
+                        >
+                          🏍️ Configurar mota
+                        </button>
+                      )}
+                    </div>
+
+                    {needsFuel && (
+                      <div className="space-y-2">
+                        <p className="text-[11px] m-0 leading-relaxed" style={{ color: 'var(--text)' }}>
+                          Atinges os <b>{idealRefuelKm} km</b> ideais por volta do <b>km {criticalRefuelKm}</b> desta etapa
+                          {riderProfile?.reserveKm ? ` (antes de entrar nos ${riderProfile.reserveKm} km de reserva)` : ''}.
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={searchingFuelStations}
+                            onClick={() => handleSearchFuelStationsAtCriticalZone(criticalRefuelKm)}
+                            className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white shadow-sm disabled:opacity-50"
+                            style={{ background: '#d97706' }}
+                          >
+                            {searchingFuelStations
+                              ? '⏳ A procurar postos na zona...'
+                              : `⛽ Procurar Postos perto do km ${criticalRefuelKm}`}
+                          </button>
+                        </div>
+
+                        {fuelSearchError && (
+                          <div className="text-[11px] font-medium" style={{ color: 'var(--warn)' }}>
+                            {fuelSearchError}
+                          </div>
+                        )}
+
+                        {nearbyFuelStations.length > 0 && (
+                          <div
+                            className="rounded-lg border divide-y max-h-48 overflow-y-auto"
+                            style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                          >
+                            {nearbyFuelStations.map((st) => (
+                              <div
+                                key={st.id}
+                                className="p-2 flex items-center justify-between gap-2 text-[11px]"
+                                style={{ borderColor: 'var(--line)' }}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-bold truncate">⛽ {st.name}</div>
+                                  <div style={{ color: 'var(--muted)' }}>
+                                    {st.locality ? `${st.locality} • ` : ''}
+                                    ~km {st.kmAlongRoute} da etapa ({st.distFromIdealKm} km do ponto ideal)
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddSuggestedFuelStation(st)}
+                                  className="px-2.5 py-1 rounded-lg font-semibold text-white shrink-0"
+                                  style={{ background: '#059669' }}
+                                >
+                                  + Adicionar ⛽
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Lista de Pontos da Etapa + Controlo de Tracado + Desfazer */}
               {(waypoints.length > 0 || routeHistory.length > 0 || baseRouteCoords.length > 0) && (
                 <div className={!showSavedListCard ? 'flex-1 flex flex-col min-h-0 space-y-1.5' : 'space-y-1.5'}>
@@ -2727,6 +3018,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                                   totalDistanceKm: form.estimated_distance_km,
                                   totalRidingMinutes: form.estimated_duration_minutes,
                                   legDurationsMinutes,
+                                  maxAutonomyKm: idealRefuelKm,
                                 });
                                 setWaypoints(res.updatedWaypoints);
                                 const borderNote =
@@ -2891,7 +3183,7 @@ export default function StageBuilder({ tripId, summaryLevel = 'detailed', onData
                                   )}
                                   {w.fuel_warning && (
                                     <span style={{ color: 'var(--red)' }} className="font-bold">
-                                      • ⛽ &gt;230km
+                                      • ⛽ {w.km_since_fuel ? `${w.km_since_fuel}km` : `>${idealRefuelKm}km`} (Abastecer!)
                                     </span>
                                   )}
                                   {walkCount > 0 && <span>• 🚶 {walkCount} a pé</span>}

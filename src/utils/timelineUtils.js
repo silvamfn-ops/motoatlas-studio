@@ -169,7 +169,7 @@ export function recalculateStageTimeline({
 
     // Alerta de autonomia (> maxAutonomyKm desde o início ou último abastecimento)
     const currKm = Number(wp.km_from_start) || 0;
-    const kmSinceFuel = currKm - lastFuelKm;
+    const kmSinceFuel = Math.round((currKm - lastFuelKm) * 10) / 10;
     const fuel_warning = kmSinceFuel > maxAutonomyKm;
     if (wp.waypoint_type === 'fuel' || index === 0) {
       lastFuelKm = currKm;
@@ -222,6 +222,7 @@ export function recalculateStageTimeline({
       leg_duration_minutes: legMinutes,
       arrival_time,
       departure_time,
+      km_since_fuel: kmSinceFuel,
       fuel_warning,
     };
   });
