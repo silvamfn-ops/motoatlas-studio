@@ -1,4 +1,4 @@
-# MotoAtlas Studio (v2.7.1)
+# MotoAtlas Studio (v2.8.0)
 
 Aplicação web progressiva (PWA) para planeamento detalhado de viagens e expedições de mota: etapas GPX/KML/KMZ, recálculo rodoviário OSRM, sub-roteiros a pé, cronograma com deteção automática de fuso horário transfronteiriço, fichas culturais assistidas por IA, cofre digital de bilhetes e gestão de comitiva.
 

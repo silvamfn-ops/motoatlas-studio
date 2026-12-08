@@ -412,10 +412,11 @@ export function recalculateStageTimeline({
 
     // Pontos incluídos no traçado (is_via_point) também podem ter tempo de paragem (ex: abastecimento, almoço, estacionamento),
     // mantendo 0 min apenas quando o utilizador deixa a pausa a 0 (ex: mero desvio de estrada).
-    // O destino final não acumula pausa intermédia, exceto se tiver circuito a pé explícito.
+    // No Hotel / destino final, se o roteiro a pé for um serão noturno (após check-in), não inflaciona a condução da etapa.
     const isLast = index === waypoints.length - 1;
+    const isEveningHotelWalk = isLast || wp.waypoint_type === 'hotel';
     const baseStopMins = Math.max(0, Number(wp.stop_duration_minutes) || 0);
-    const stopMins = isLast && walkMinStopMins === 0 ? 0 : Math.max(baseStopMins, walkMinStopMins);
+    const stopMins = isEveningHotelWalk ? baseStopMins : Math.max(baseStopMins, walkMinStopMins);
 
     totalStopMinutes += stopMins;
     currentRealMinutes += stopMins;

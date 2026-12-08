@@ -69,17 +69,39 @@ function inferWalkStopTypeFromText(title = '', notes = '') {
 }
 
 /**
- * Analisa texto colado de um Cronograma Detalhado a Pé (ex.: gerado por IA / Google Maps)
- * e converte automaticamente em passos estruturados do Roteiro a Pé.
+ * Analisa texto colado de um Cronograma Detalhado a Pé (ex.: gerado por IA / Google Maps / PDF editorial)
+ * e converte automaticamente em passos estruturados do Roteiro a Pé, incluindo introdução narrativa.
  */
 function parseDetailedWalkItineraryText(rawText) {
-  if (!rawText || typeof rawText !== 'string') return { stops: [], headerRange: null };
+  if (!rawText || typeof rawText !== 'string') return { stops: [], headerRange: null, introTitle: '', introText: '' };
 
-  // Remove ruído de interface do Google Maps ("Clicar para abrir o painel lateral...")
-  const cleanedLines = rawText
+  // 1. Normaliza quebras de PDF onde hora e minutos ficam em linhas separadas (ex.: "20\n00 O Guadalquivir")
+  // ou onde horas vêm coladas em 4 dígitos sem dois pontos (ex.: "1930 Primeiros Passos")
+  const rawLines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !/clicar para abrir o painel lateral/i.test(l));
+
+  const mergedLines = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const cur = rawLines[i];
+    const nxt = rawLines[i + 1] || '';
+    if (/^([01]?\d|2[0-3])$/.test(cur) && /^([0-5]\d)(\s+.*)?$/.test(nxt)) {
+      const m = nxt.match(/^([0-5]\d)(\s+.*)?$/);
+      const hh = cur.padStart(2, '0');
+      const mm = m[1];
+      const rest = (m[2] || '').trim();
+      mergedLines.push(rest ? `${hh}:${mm} ${rest}` : `${hh}:${mm}`);
+      i += 1;
+      continue;
+    }
+    const compactMatch = cur.match(/^[-•*]?\s*([01]\d|2[0-3])([0-5]\d)\s+(.+)$/);
+    if (compactMatch) {
+      mergedLines.push(`${compactMatch[1]}:${compactMatch[2]} ${compactMatch[3].trim()}`);
+      continue;
+    }
+    mergedLines.push(cur);
+  }
 
   let headerRange = null;
   const headerMatch = rawText.match(/Cronograma\s+Detalhado\s*\((\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})\)/i);
@@ -87,64 +109,91 @@ function parseDetailedWalkItineraryText(rawText) {
     headerRange = { start: headerMatch[1].padStart(5, '0'), end: headerMatch[2].padStart(5, '0') };
   }
 
-  // Regex para identificar linhas de passo horário: "- 13:39 – 13:50 | Paragem 1: Convento de Santa Clara"
-  const stepLineRegex = /^[-•*]?\s*(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})\s*\|\s*(.+)$/;
+  // Regex 1: "- 13:39 – 13:50 | Paragem 1: Convento de Santa Clara"
+  const pipeStepRegex = /^[-•*]?\s*(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})\s*\|\s*(.+)$/;
+  // Regex 2 (Editorial): "21:00 - 22:30 Jantar e Descontração" ou "19:30 Primeiros Passos em Córdoba"
+  const editorialStepRegex = /^[-•*]?\s*(\d{1,2}:\d{2})(?:\s*[–-]\s*(\d{1,2}:\d{2}))?\s+([^0-9\s].+)$/;
+
+  function matchAnyStep(line) {
+    const m1 = line.match(pipeStepRegex);
+    if (m1) {
+      return {
+        startTime: m1[1].padStart(5, '0'),
+        endTime: m1[2].padStart(5, '0'),
+        rawTitle: m1[3].trim(),
+        isEditorial: false,
+      };
+    }
+    const m2 = line.match(editorialStepRegex);
+    if (m2) {
+      return {
+        startTime: m2[1].padStart(5, '0'),
+        endTime: m2[2] ? m2[2].padStart(5, '0') : '',
+        rawTitle: m2[3].trim(),
+        isEditorial: true,
+      };
+    }
+    return null;
+  }
 
   const parsedStops = [];
+  const introBuffer = [];
   let pendingPlaceCard = null;
+  let seenFirstStep = false;
 
-  for (let i = 0; i < cleanedLines.length; i++) {
-    const line = cleanedLines[i];
+  for (let i = 0; i < mergedLines.length; i++) {
+    const line = mergedLines[i];
     if (/^Cronograma\s+Detalhado/i.test(line)) continue;
 
-    const stepMatch = line.match(stepLineRegex);
-    if (stepMatch) {
-      const startTime = stepMatch[1].padStart(5, '0');
-      const endTime = stepMatch[2].padStart(5, '0');
-      let rawTitle = stepMatch[3].trim();
-      // Remove prefixo tipo "Paragem 1: " mas preserva "Ponto de Partida: " ou "Regresso às Motas: "
-      rawTitle = rawTitle.replace(/^Paragem\s*\d+\s*:\s*/i, '').trim();
+    const step = matchAnyStep(line);
+    if (step) {
+      seenFirstStep = true;
+      const startTime = step.startTime;
+      const endTime = step.endTime;
+      let rawTitle = step.rawTitle.replace(/^Paragem\s*\d+\s*:\s*/i, '').trim();
 
-      // Verifica se a linha seguinte é um subtítulo entre parênteses ex.: "- (Palácio dos Duques de Feria)" ou "- (Café / Almoço ligeiro)"
       let subtitleTag = '';
-      if (i + 1 < cleanedLines.length) {
-        const nextL = cleanedLines[i + 1].replace(/^[-•*]\s*/, '').trim();
-        if (nextL.startsWith('(') && !stepLineRegex.test(cleanedLines[i + 1])) {
+      if (i + 1 < mergedLines.length) {
+        const nextL = mergedLines[i + 1].replace(/^[-•*]\s*/, '').trim();
+        if (nextL.startsWith('(') && !matchAnyStep(mergedLines[i + 1])) {
           subtitleTag = nextL.replace(/^\(/, '').replace(/\)$/, '').trim();
           i += 1;
         }
       }
 
-      // Lê sub-bullets seguintes até ao próximo cartão de local ou próximo passo horário
       const detailLines = [];
-      let visitDurationMins = computeDurationMinutes(startTime, endTime) || 10;
+      let visitDurationMins = endTime ? computeDurationMinutes(startTime, endTime) || 15 : 0;
       let walkNextLabel = '';
       let walkNextMins = 0;
 
-      while (i + 1 < cleanedLines.length) {
-        const peek = cleanedLines[i + 1];
-        if (stepLineRegex.test(peek)) break;
-        // Se for início de um novo bloco de local (linha sem bullet seguida de rating ou ícone de categoria)
+      while (i + 1 < mergedLines.length) {
+        const peek = mergedLines[i + 1];
+        if (matchAnyStep(peek)) break;
+
         const isBullet = /^[-•*]/.test(peek);
-        if (!isBullet) {
-          const afterPeek = cleanedLines[i + 2] || '';
+        if (!isBullet && !step.isEditorial) {
+          const afterPeek = mergedLines[i + 2] || '';
           const looksLikePlaceHeader =
             /stars rating/i.test(afterPeek) ||
             /^\d\.\d$/.test(afterPeek) ||
             /^[🏨📍⛪🏛️🍽️☕📷]/.test(afterPeek) ||
-            (i + 2 < cleanedLines.length && stepLineRegex.test(cleanedLines[i + 3] || ''));
+            (i + 2 < mergedLines.length && Boolean(matchAnyStep(mergedLines[i + 3] || '')));
           if (looksLikePlaceHeader) break;
+        }
+
+        // Ignora bullets isolados "•" que resultam da cópia de PDFs
+        if (/^[•*-]$/.test(peek)) {
+          i += 1;
+          continue;
         }
 
         const cleanDetail = peek.replace(/^[-•*]\s*/, '').trim();
         if (cleanDetail) {
-          // Extrai duração explícita ex.: "Visita (11 min):" ou "Pausa (36 min):"
           const durMatch = cleanDetail.match(/(?:Visita|Pausa)\s*\((\d+)\s*min\)/i);
           if (durMatch) {
             visitDurationMins = Math.max(1, parseInt(durMatch[1], 10));
           }
 
-          // Extrai deslocação a pé na linha de Partida ex.: "(cerca de 250 metros, 4 minutos a passo calmo)"
           if (/^Partida/i.test(cleanDetail)) {
             const walkMatch = cleanDetail.match(/\(([^)]*(?:metros|minuto|pé|passo)[^)]*)\)/i);
             if (walkMatch) {
@@ -181,8 +230,10 @@ function parseDetailedWalkItineraryText(rawText) {
       });
 
       pendingPlaceCard = null;
+    } else if (!seenFirstStep) {
+      // Texto introdutório antes do primeiro bloco horário (ex.: "FINAL DE DIA EM CÓRDOBA...")
+      introBuffer.push(line.replace(/^[-•*]\s*/, ''));
     } else if (!/^[-•*]/.test(line)) {
-      // Acumula metadados de cartão de local (nome, rating, categoria, horário de funcionamento)
       if (!pendingPlaceCard) {
         pendingPlaceCard = { name: line, rating: '', category: '', hours: '', badge: '' };
       } else if (/stars rating/i.test(line) || /^\d\.\d$/.test(line)) {
@@ -198,7 +249,27 @@ function parseDetailedWalkItineraryText(rawText) {
     }
   }
 
-  return { stops: parsedStops, headerRange };
+  // Infere automaticamente end_time e duration_minutes quando um bloco editorial só indicou a hora de início
+  for (let idx = 0; idx < parsedStops.length; idx++) {
+    const cur = parsedStops[idx];
+    const nxt = parsedStops[idx + 1];
+    if (!cur.end_time && nxt && nxt.time) {
+      cur.end_time = nxt.time;
+      const span = computeDurationMinutes(cur.time, nxt.time);
+      if (span !== null && span > 0) cur.duration_minutes = span;
+    } else if (!cur.end_time && cur.duration_minutes > 0) {
+      const [sh, sm] = cur.time.split(':').map(Number);
+      if (!isNaN(sh) && !isNaN(sm)) {
+        const tot = (sh * 60 + sm + cur.duration_minutes) % 1440;
+        cur.end_time = `${Math.floor(tot / 60).toString().padStart(2, '0')}:${(tot % 60).toString().padStart(2, '0')}`;
+      }
+    }
+  }
+
+  const introTitle = introBuffer.length > 0 ? introBuffer[0] : '';
+  const introText = introBuffer.join(' ');
+
+  return { stops: parsedStops, headerRange, introTitle, introText };
 }
 
 const MULTI_STAGE_PALETTE = [
@@ -1499,9 +1570,26 @@ export default function StageBuilder({
           }
         }
 
+        const existingNotes = (w.notes || '').trim();
+        const introToAttach = (parsed.introText || '').trim();
+        const mergedNotes =
+          introToAttach && !existingNotes.includes(introToAttach.slice(0, 40))
+            ? existingNotes
+              ? `${existingNotes}\n\n${introToAttach}`
+              : introToAttach
+            : existingNotes;
+
+        // No Hotel / destino final da etapa, o serão a pé decorre após o check-in sem alterar a hora de chegada das motas
+        const isHotelOrEnd = w.waypoint_type === 'hotel';
+
         return syncWaypointWithWalkItinerary({
           ...w,
-          stop_duration_minutes: explicitTotalStop !== null ? explicitTotalStop : w.stop_duration_minutes,
+          notes: mergedNotes,
+          stop_duration_minutes: isHotelOrEnd
+            ? w.stop_duration_minutes
+            : explicitTotalStop !== null
+            ? explicitTotalStop
+            : w.stop_duration_minutes,
           sub_itinerary: finalWalkList,
         });
       });
