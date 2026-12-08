@@ -12,7 +12,7 @@ import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 
-const APP_VERSION = '2.9.2';
+const APP_VERSION = '2.10.0';
 
 applyMagicLinkIfPresent();
 
@@ -1531,6 +1531,7 @@ export default function App() {
           ) : activeTab === 'cultural' ? (
             <CulturalStudio
               tripId={selectedTripId}
+              tripTitle={selectedTrip?.title || ''}
               onDataChanged={() => loadTripStats(selectedTripId)}
             />
           ) : activeTab === 'comitiva' ? (
