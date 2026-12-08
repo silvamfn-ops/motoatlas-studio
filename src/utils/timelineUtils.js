@@ -374,23 +374,38 @@ export function recalculateStageTimeline({
     let walkMinStopMins = 0;
     const walkStops = Array.isArray(wp.sub_itinerary) ? wp.sub_itinerary : [];
     if (walkStops.length > 0) {
+      let earliestWalkStartLocal = null;
       let latestWalkEndLocal = null;
       for (const st of walkStops) {
         if (st && typeof st.time === 'string' && st.time.includes(':')) {
           const stStartLocal = timeStringToMinutes(st.time);
-          const visitDur = Math.max(10, Number(st.duration_minutes) || 15);
-          const stEndLocal = stStartLocal + visitDur;
+          if (earliestWalkStartLocal === null || stStartLocal < earliestWalkStartLocal) {
+            earliestWalkStartLocal = stStartLocal;
+          }
+          const explicitEnd =
+            typeof st.end_time === 'string' && st.end_time.includes(':')
+              ? timeStringToMinutes(st.end_time)
+              : null;
+          const visitDur = Math.max(0, Number(st.duration_minutes) || (explicitEnd !== null ? 0 : 15));
+          const walkNext = Math.max(0, Number(st.walk_to_next_minutes) || 0);
+          const stEndLocal =
+            explicitEnd !== null && explicitEnd >= stStartLocal
+              ? explicitEnd + walkNext
+              : stStartLocal + visitDur + walkNext;
           if (latestWalkEndLocal === null || stEndLocal > latestWalkEndLocal) {
             latestWalkEndLocal = stEndLocal;
           }
         }
       }
       if (latestWalkEndLocal !== null) {
-        // Normaliza caso o passeio passe da meia-noite ou esteja no mesmo dia
+        const hasExplicitReturnStop = walkStops.some((st) => st.type === 'return_moto' || st.end_time);
+        const marginMins = hasExplicitReturnStop ? 0 : 10;
         let diff = latestWalkEndLocal - (localArrivalMinutes % 1440);
         if (diff < -720) diff += 1440;
         if (diff > 0) {
-          walkMinStopMins = diff + 10; // +10 min de margem de regresso às motas
+          walkMinStopMins = diff + marginMins;
+        } else if (earliestWalkStartLocal !== null && latestWalkEndLocal > earliestWalkStartLocal) {
+          walkMinStopMins = latestWalkEndLocal - earliestWalkStartLocal + marginMins;
         }
       }
     }

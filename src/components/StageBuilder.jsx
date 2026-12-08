@@ -50,12 +50,158 @@ function loadWaypointCategories() {
 }
 
 const WALK_STOP_TYPES = {
-  monument: { label: 'Monumento / Ficha', icon: '🏛️', color: '#7c3aed' },
-  restaurant: { label: 'Restaurante (Reserva)', icon: '🍽️', color: '#d97706' },
-  viewpoint: { label: 'Miradouro / Passeio', icon: '📷', color: '#0284c7' },
-  coffee: { label: 'Café / Esplanada', icon: '☕', color: '#0d9488' },
+  parking_start: { label: 'Ponto de Partida / Estac.', icon: '🅿️', color: '#1E466E' },
+  monument: { label: 'Monumento / Convento / Ficha', icon: '🏛️', color: '#7c3aed' },
+  restaurant: { label: 'Restaurante / Almoço', icon: '🍽️', color: '#d97706' },
+  viewpoint: { label: 'Praça / Miradouro / Passeio', icon: '📷', color: '#0284c7' },
+  coffee: { label: 'Café / Esplanada / Tapas', icon: '☕', color: '#0d9488' },
   return_moto: { label: 'Regresso às Motas', icon: '🏍️', color: '#059669' },
 };
+
+function inferWalkStopTypeFromText(title = '', notes = '') {
+  const txt = `${title} ${notes}`.toLowerCase();
+  if (txt.includes('regresso às motas') || txt.includes('fim do roteiro')) return 'return_moto';
+  if (txt.includes('ponto de partida') || txt.includes('estacionamento') || txt.includes('parque junto')) return 'parking_start';
+  if (txt.includes('café') || txt.includes('esplanada') || txt.includes('tapas') || txt.includes('refresco')) return 'coffee';
+  if (txt.includes('almoço') || txt.includes('jantar') || txt.includes('restaurante')) return 'restaurant';
+  if (txt.includes('plaza') || txt.includes('praça') || txt.includes('miradouro') || txt.includes('passeio') || txt.includes('trajeto')) return 'viewpoint';
+  return 'monument';
+}
+
+/**
+ * Analisa texto colado de um Cronograma Detalhado a Pé (ex.: gerado por IA / Google Maps)
+ * e converte automaticamente em passos estruturados do Roteiro a Pé.
+ */
+function parseDetailedWalkItineraryText(rawText) {
+  if (!rawText || typeof rawText !== 'string') return { stops: [], headerRange: null };
+
+  // Remove ruído de interface do Google Maps ("Clicar para abrir o painel lateral...")
+  const cleanedLines = rawText
+    .split(/?
+/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !/clicar para abrir o painel lateral/i.test(l));
+
+  let headerRange = null;
+  const headerMatch = rawText.match(/Cronograma\s+Detalhado\s*\((\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})\)/i);
+  if (headerMatch) {
+    headerRange = { start: headerMatch[1].padStart(5, '0'), end: headerMatch[2].padStart(5, '0') };
+  }
+
+  // Regex para identificar linhas de passo horário: "- 13:39 – 13:50 | Paragem 1: Convento de Santa Clara"
+  const stepLineRegex = /^[-•*]?\s*(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})\s*\|\s*(.+)$/;
+
+  const parsedStops = [];
+  let pendingPlaceCard = null;
+
+  for (let i = 0; i < cleanedLines.length; i++) {
+    const line = cleanedLines[i];
+    if (/^Cronograma\s+Detalhado/i.test(line)) continue;
+
+    const stepMatch = line.match(stepLineRegex);
+    if (stepMatch) {
+      const startTime = stepMatch[1].padStart(5, '0');
+      const endTime = stepMatch[2].padStart(5, '0');
+      let rawTitle = stepMatch[3].trim();
+      // Remove prefixo tipo "Paragem 1: " mas preserva "Ponto de Partida: " ou "Regresso às Motas: "
+      rawTitle = rawTitle.replace(/^Paragem\s*\d+\s*:\s*/i, '').trim();
+
+      // Verifica se a linha seguinte é um subtítulo entre parênteses ex.: "- (Palácio dos Duques de Feria)" ou "- (Café / Almoço ligeiro)"
+      let subtitleTag = '';
+      if (i + 1 < cleanedLines.length) {
+        const nextL = cleanedLines[i + 1].replace(/^[-•*]\s*/, '').trim();
+        if (nextL.startsWith('(') && !stepLineRegex.test(cleanedLines[i + 1])) {
+          subtitleTag = nextL.replace(/^\(/, '').replace(/\)$/, '').trim();
+          i += 1;
+        }
+      }
+
+      // Lê sub-bullets seguintes até ao próximo cartão de local ou próximo passo horário
+      const detailLines = [];
+      let visitDurationMins = computeDurationMinutes(startTime, endTime) || 10;
+      let walkNextLabel = '';
+      let walkNextMins = 0;
+
+      while (i + 1 < cleanedLines.length) {
+        const peek = cleanedLines[i + 1];
+        if (stepLineRegex.test(peek)) break;
+        // Se for início de um novo bloco de local (linha sem bullet seguida de rating ou ícone de categoria)
+        const isBullet = /^[-•*]/.test(peek);
+        if (!isBullet) {
+          const afterPeek = cleanedLines[i + 2] || '';
+          const looksLikePlaceHeader =
+            /stars rating/i.test(afterPeek) ||
+            /^\d\.\d$/.test(afterPeek) ||
+            /^[🏨📍⛪🏛️🍽️☕📷]/.test(afterPeek) ||
+            (i + 2 < cleanedLines.length && stepLineRegex.test(cleanedLines[i + 3] || ''));
+          if (looksLikePlaceHeader) break;
+        }
+
+        const cleanDetail = peek.replace(/^[-•*]\s*/, '').trim();
+        if (cleanDetail) {
+          // Extrai duração explícita ex.: "Visita (11 min):" ou "Pausa (36 min):"
+          const durMatch = cleanDetail.match(/(?:Visita|Pausa)\s*\((\d+)\s*min\)/i);
+          if (durMatch) {
+            visitDurationMins = Math.max(1, parseInt(durMatch[1], 10));
+          }
+
+          // Extrai deslocação a pé na linha de Partida ex.: "(cerca de 250 metros, 4 minutos a passo calmo)"
+          if (/^Partida/i.test(cleanDetail)) {
+            const walkMatch = cleanDetail.match(/\(([^)]*(?:metros|minuto|pé|passo)[^)]*)\)/i);
+            if (walkMatch) {
+              walkNextLabel = walkMatch[1].trim();
+              const wm = walkMatch[1].match(/(\d+)\s*min/i);
+              if (wm) walkNextMins = parseInt(wm[1], 10);
+            }
+          }
+
+          detailLines.push(cleanDetail);
+        }
+        i += 1;
+      }
+
+      const fullTitle = subtitleTag ? `${rawTitle} (${subtitleTag})` : rawTitle;
+      const notesJoined = detailLines.join('
+');
+      const inferredType = inferWalkStopTypeFromText(fullTitle, notesJoined);
+
+      parsedStops.push({
+        id: crypto.randomUUID(),
+        time: startTime,
+        end_time: endTime,
+        duration_minutes: visitDurationMins,
+        walk_to_next_label: walkNextLabel,
+        walk_to_next_minutes: walkNextMins,
+        type: inferredType,
+        title: fullTitle,
+        place_badge: pendingPlaceCard ? pendingPlaceCard.badge : '',
+        poi_id: '',
+        reservation_ref: walkNextLabel ? `🚶 ${walkNextLabel}` : '',
+        notes: notesJoined,
+        latitude: null,
+        longitude: null,
+      });
+
+      pendingPlaceCard = null;
+    } else if (!/^[-•*]/.test(line)) {
+      // Acumula metadados de cartão de local (nome, rating, categoria, horário de funcionamento)
+      if (!pendingPlaceCard) {
+        pendingPlaceCard = { name: line, rating: '', category: '', hours: '', badge: '' };
+      } else if (/stars rating/i.test(line) || /^\d\.\d$/.test(line)) {
+        const rMatch = line.match(/(\d\.\d)/);
+        if (rMatch) pendingPlaceCard.rating = `${rMatch[1]} ★`;
+      } else if (/Open|Closed|Opens|Closes/i.test(line)) {
+        pendingPlaceCard.hours = line;
+      } else if (!pendingPlaceCard.category) {
+        pendingPlaceCard.category = line;
+      }
+      const parts = [pendingPlaceCard.rating, pendingPlaceCard.category, pendingPlaceCard.hours].filter(Boolean);
+      pendingPlaceCard.badge = parts.join(' · ');
+    }
+  }
+
+  return { stops: parsedStops, headerRange };
+}
 
 const MULTI_STAGE_PALETTE = [
   '#1E466E',
@@ -264,6 +410,9 @@ export default function StageBuilder({
   // Drag-and-drop para reordenar passos do Roteiro a Pé pelo talão numérico
   const [draggedWalkStopIdx, setDraggedWalkStopIdx] = useState(null);
   const [dragOverWalkStopIdx, setDragOverWalkStopIdx] = useState(null);
+  const [showWalkImportBox, setShowWalkImportBox] = useState(false);
+  const [walkImportRawText, setWalkImportRawText] = useState('');
+  const [walkImportAlignToArrival, setWalkImportAlignToArrival] = useState(false);
 
   const [form, setForm] = useState({
     day_number: 1,
@@ -1250,22 +1399,38 @@ export default function StageBuilder({
     if (isNaN(ah) || isNaN(am)) return wp;
     const arrMins = ah * 60 + am;
 
+    let earliestStart = null;
     let latestEnd = null;
     for (const st of list) {
       if (st && typeof st.time === 'string' && st.time.includes(':')) {
         const [sh, sm] = st.time.split(':').map(Number);
         if (!isNaN(sh) && !isNaN(sm)) {
-          const endMins = sh * 60 + sm + (Math.max(10, Number(st.duration_minutes) || 15));
-          if (latestEnd === null || endMins > latestEnd) latestEnd = endMins;
+          const startM = sh * 60 + sm;
+          if (earliestStart === null || startM < earliestStart) earliestStart = startM;
+          let endM = null;
+          if (typeof st.end_time === 'string' && st.end_time.includes(':')) {
+            const [eh, em] = st.end_time.split(':').map(Number);
+            if (!isNaN(eh) && !isNaN(em)) endM = eh * 60 + em;
+          }
+          const dur = Math.max(0, Number(st.duration_minutes) || (endM !== null ? 0 : 15));
+          const walkNext = Math.max(0, Number(st.walk_to_next_minutes) || 0);
+          const computedEnd = endM !== null && endM >= startM ? endM + walkNext : startM + dur + walkNext;
+          if (latestEnd === null || computedEnd > latestEnd) latestEnd = computedEnd;
         }
       }
     }
     if (latestEnd === null) return wp;
 
+    const hasExplicitReturn = list.some((st) => st.type === 'return_moto' || st.end_time);
+    const marginMins = hasExplicitReturn ? 0 : 10;
+
     let neededStop = latestEnd - arrMins;
     if (neededStop < -720) neededStop += 1440;
+    if (neededStop <= 0 && earliestStart !== null && latestEnd > earliestStart) {
+      neededStop = latestEnd - earliestStart;
+    }
     if (neededStop > 0) {
-      neededStop += 10; // +10 min de margem de regresso às motas
+      neededStop += marginMins;
       const currentStop = Math.max(0, Number(wp.stop_duration_minutes) || 0);
       const nextStop = Math.max(currentStop, neededStop);
       const totalDep = (arrMins + nextStop) % 1440;
@@ -1279,6 +1444,79 @@ export default function StageBuilder({
       };
     }
     return wp;
+  }
+
+  function handleImportDetailedWalkItinerary(wpId, replaceExisting = true) {
+    const parsed = parseDetailedWalkItineraryText(walkImportRawText);
+    if (!parsed.stops || parsed.stops.length === 0) {
+      setStatusMsg({
+        type: 'error',
+        text: 'Não foram detetados blocos horários válidos no texto colado (ex.: "13:30 – 13:35 | Ponto de Partida: ...").',
+      });
+      return;
+    }
+
+    skipFitBoundsOnceRef.current = true;
+    setWaypoints((prev) => {
+      const mapped = prev.map((w) => {
+        if (w.id !== wpId) return w;
+        let stopsToApply = parsed.stops.map((st, i) => ({
+          ...st,
+          latitude: w.latitude ? Number(w.latitude) + 0.00045 * (i + 1) : null,
+          longitude: w.longitude ? Number(w.longitude) + 0.00045 * (i + 1) : null,
+        }));
+
+        // Opcional: desloca todos os horários do cronograma colado para começarem exatamente à hora de chegada das motas
+        if (walkImportAlignToArrival && w.arrival_time && w.arrival_time.includes(':') && stopsToApply[0]?.time) {
+          const [ah, am] = w.arrival_time.split(':').map(Number);
+          const [fh, fm] = stopsToApply[0].time.split(':').map(Number);
+          if (!isNaN(ah) && !isNaN(am) && !isNaN(fh) && !isNaN(fm)) {
+            const delta = ah * 60 + am - (fh * 60 + fm);
+            const shiftTimeStr = (tStr) => {
+              if (!tStr || !tStr.includes(':')) return tStr;
+              const [h, m] = tStr.split(':').map(Number);
+              if (isNaN(h) || isNaN(m)) return tStr;
+              const tot = (((h * 60 + m + delta) % 1440) + 1440) % 1440;
+              return `${Math.floor(tot / 60).toString().padStart(2, '0')}:${(tot % 60).toString().padStart(2, '0')}`;
+            };
+            stopsToApply = stopsToApply.map((st) => ({
+              ...st,
+              time: shiftTimeStr(st.time),
+              end_time: shiftTimeStr(st.end_time),
+            }));
+          }
+        }
+
+        const existingList = Array.isArray(w.sub_itinerary) ? w.sub_itinerary : [];
+        const finalWalkList = replaceExisting ? stopsToApply : [...existingList, ...stopsToApply];
+
+        // Calcula duração total da paragem das motas pelo intervalo início -> fim do cronograma a pé
+        let explicitTotalStop = null;
+        if (finalWalkList.length > 0 && finalWalkList[0].time) {
+          const lastSt = finalWalkList[finalWalkList.length - 1];
+          const lastEnd = lastSt.end_time || lastSt.time;
+          const span = computeDurationMinutes(finalWalkList[0].time, lastEnd);
+          if (span !== null && span > 0) {
+            explicitTotalStop = span;
+          }
+        }
+
+        return syncWaypointWithWalkItinerary({
+          ...w,
+          stop_duration_minutes: explicitTotalStop !== null ? explicitTotalStop : w.stop_duration_minutes,
+          sub_itinerary: finalWalkList,
+        });
+      });
+
+      return applyCascadeToWaypoints(mapped);
+    });
+
+    setShowWalkImportBox(false);
+    setWalkImportRawText('');
+    setStatusMsg({
+      type: 'success',
+      text: `✅ ${parsed.stops.length} passo(s) importados para o Roteiro a Pé e cronograma da etapa atualizado!`,
+    });
   }
 
   function applyCascadeToWaypoints(nextList, customStartTime = stageDepartureTime) {
@@ -1335,11 +1573,40 @@ export default function StageBuilder({
     setWaypoints((prev) => {
       const mapped = prev.map((w) => {
         if (w.id !== wpId) return w;
-        const updated = (w.sub_itinerary || []).map((s) => (s.id === stopId ? { ...s, ...patch } : s));
+        const updated = (w.sub_itinerary || []).map((s) => {
+          if (s.id !== stopId) return s;
+          const merged = { ...s, ...patch };
+          // Sincroniza hora fim e duração automaticamente quando um deles é editado
+          if (patch.time !== undefined && merged.duration_minutes && !patch.end_time) {
+            const [sh, sm] = merged.time.split(':').map(Number);
+            if (!isNaN(sh) && !isNaN(sm)) {
+              const tot = (sh * 60 + sm + Number(merged.duration_minutes)) % 1440;
+              merged.end_time = `${Math.floor(tot / 60).toString().padStart(2, '0')}:${(tot % 60)
+                .toString()
+                .padStart(2, '0')}`;
+            }
+          } else if (patch.end_time !== undefined && merged.time) {
+            const diff = computeDurationMinutes(merged.time, patch.end_time);
+            if (diff !== null) merged.duration_minutes = diff;
+          } else if (patch.duration_minutes !== undefined && merged.time) {
+            const [sh, sm] = merged.time.split(':').map(Number);
+            if (!isNaN(sh) && !isNaN(sm)) {
+              const tot = (sh * 60 + sm + Math.max(0, Number(patch.duration_minutes) || 0)) % 1440;
+              merged.end_time = `${Math.floor(tot / 60).toString().padStart(2, '0')}:${(tot % 60)
+                .toString()
+                .padStart(2, '0')}`;
+            }
+          }
+          return merged;
+        });
         const nextWp = { ...w, sub_itinerary: updated };
-        return patch.time !== undefined ? syncWaypointWithWalkItinerary(nextWp) : nextWp;
+        const affectsTime =
+          patch.time !== undefined || patch.end_time !== undefined || patch.duration_minutes !== undefined;
+        return affectsTime ? syncWaypointWithWalkItinerary(nextWp) : nextWp;
       });
-      return patch.time !== undefined ? applyCascadeToWaypoints(mapped) : mapped;
+      const affectsTime =
+        patch.time !== undefined || patch.end_time !== undefined || patch.duration_minutes !== undefined;
+      return affectsTime ? applyCascadeToWaypoints(mapped) : mapped;
     });
   }
 
@@ -3845,7 +4112,22 @@ export default function StageBuilder({
                       <span className="text-[11px] font-bold">
                         🚶 Roteiro a Pé ({(selectedWaypoint.sub_itinerary || []).length})
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowWalkImportBox((v) => !v)}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                            showWalkImportBox ? 'text-white' : ''
+                          }`}
+                          style={
+                            showWalkImportBox
+                              ? { background: '#7c3aed', borderColor: '#8b5cf6' }
+                              : { background: 'var(--surface)', borderColor: 'var(--line)', color: 'var(--text)' }
+                          }
+                          title="Cola um cronograma detalhado a pé (com horários, duração das visitas, notas e distâncias a pé) para preencher tudo automaticamente"
+                        >
+                          📋 Colar Cronograma
+                        </button>
                         <button
                           type="button"
                           onClick={() => setMapClickTarget(mapClickTarget === 'walk' ? 'moto' : 'walk')}
@@ -3871,6 +4153,84 @@ export default function StageBuilder({
                         </button>
                       </div>
                     </div>
+
+                    {showWalkImportBox && (
+                      <div
+                        className="p-2.5 rounded-xl border space-y-2 text-[11px]"
+                        style={{ background: 'var(--surface)', borderColor: '#8b5cf6' }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold" style={{ color: 'var(--accent-bright)' }}>
+                            📋 Importar Cronograma Detalhado a Pé
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowWalkImportBox(false)}
+                            className="text-xs font-bold px-1"
+                            style={{ color: 'var(--muted)' }}
+                          >
+                            ✕
+                          </button>
+                        </div>
+                        <p className="m-0 leading-relaxed" style={{ color: 'var(--muted)' }}>
+                          Cola abaixo o texto completo do itinerário a pé (com intervalos horários <code>13:30 – 13:35</code>, visitas, notas e deslocações). O sistema limpa automaticamente o texto e cria cada passo com horários, durações e notas.
+                        </p>
+                        <textarea
+                          rows={5}
+                          value={walkImportRawText}
+                          onChange={(e) => setWalkImportRawText(e.target.value)}
+                          placeholder={`Exemplo:
+- 13:30 – 13:35 | Ponto de Partida: Estacionamento junto ao Parador
+  - Chegada: 13:30...
+- 13:39 – 13:50 | Paragem 1: Convento de Santa Clara
+  - Visita (11 min): ...`}
+                          className="df-input w-full p-2 text-[11px] font-mono leading-snug"
+                        />
+                        {walkImportRawText.trim() && (() => {
+                          const preview = parseDetailedWalkItineraryText(walkImportRawText);
+                          return (
+                            <div
+                              className="px-2 py-1.5 rounded-lg text-[10.5px] flex items-center justify-between"
+                              style={{ background: 'rgba(16, 185, 129, 0.12)', color: 'var(--good)' }}
+                            >
+                              <span>
+                                ✨ Detetados <b>{preview.stops.length} passo(s)</b>
+                                {preview.headerRange ? ` (${preview.headerRange.start} – ${preview.headerRange.end})` : ''}
+                              </span>
+                            </div>
+                          );
+                        })()}
+                        <label className="flex items-center gap-2 cursor-pointer text-[10.5px]" style={{ color: 'var(--text)' }}>
+                          <input
+                            type="checkbox"
+                            checked={walkImportAlignToArrival}
+                            onChange={(e) => setWalkImportAlignToArrival(e.target.checked)}
+                          />
+                          <span>
+                            Ajustar horários automaticamente à hora de chegada das motas ({selectedWaypoint.arrival_time || '--:--'})
+                          </span>
+                        </label>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                          {(selectedWaypoint.sub_itinerary || []).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleImportDetailedWalkItinerary(selectedWaypoint.id, false)}
+                              className="df-input px-2.5 py-1 text-[11px] font-semibold"
+                            >
+                              + Acrescentar aos existentes
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleImportDetailedWalkItinerary(selectedWaypoint.id, true)}
+                            className="px-3 py-1 rounded-lg text-[11px] font-semibold text-white"
+                            style={{ background: '#059669' }}
+                          >
+                            ✅ Aplicar ao Roteiro a Pé
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {tripPois.length > 0 && (
                       <select
@@ -3933,7 +4293,7 @@ export default function StageBuilder({
                               boxShadow: isDropTarget ? '0 0 0 2px rgba(107, 165, 216, 0.25)' : undefined,
                             }}
                           >
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span
                                 draggable
                                 onDragStart={(e) => {
@@ -3954,14 +4314,39 @@ export default function StageBuilder({
                               </span>
                               <input
                                 type="time"
+                                title="Hora de início"
                                 value={st.time || ''}
                                 onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { time: e.target.value })}
-                                className="df-input px-1.5 py-1 text-[11px] font-mono w-[82px]"
+                                className="df-input px-1.5 py-1 text-[11px] font-mono w-[78px]"
                               />
+                              <span className="text-[10px]" style={{ color: 'var(--muted)' }}>→</span>
+                              <input
+                                type="time"
+                                title="Hora de fim"
+                                value={st.end_time || ''}
+                                onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { end_time: e.target.value })}
+                                className="df-input px-1.5 py-1 text-[11px] font-mono w-[78px]"
+                              />
+                              <div className="flex items-center gap-0.5" title="Duração da visita/pausa (minutos)">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={480}
+                                  value={st.duration_minutes ?? ''}
+                                  placeholder="min"
+                                  onChange={(e) =>
+                                    updateWalkStop(selectedWaypoint.id, st.id, {
+                                      duration_minutes: e.target.value === '' ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0),
+                                    })
+                                  }
+                                  className="df-input px-1 py-1 text-[11px] font-mono w-[46px] text-right"
+                                />
+                                <span className="text-[10px]" style={{ color: 'var(--muted)' }}>m</span>
+                              </div>
                               <select
                                 value={st.type || 'monument'}
                                 onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { type: e.target.value })}
-                                className="df-input px-1.5 py-1 text-[11px] flex-1 min-w-0"
+                                className="df-input px-1.5 py-1 text-[11px] flex-1 min-w-[115px]"
                               >
                                 {Object.entries(WALK_STOP_TYPES).map(([tk, tcfg]) => (
                                   <option key={tk} value={tk}>
@@ -3973,25 +4358,51 @@ export default function StageBuilder({
                                 type="button"
                                 onClick={() => removeWalkStop(selectedWaypoint.id, st.id)}
                                 style={{ color: 'var(--red)' }}
-                                className="font-bold px-1"
+                                className="font-bold px-1 ml-auto"
                                 title="Remover passo a pé"
                               >
                                 ✕
                               </button>
                             </div>
+                            {st.place_badge && (
+                              <div
+                                className="text-[10px] px-2 py-0.5 rounded font-medium truncate"
+                                style={{ background: 'rgba(107, 165, 216, 0.12)', color: 'var(--accent-bright)' }}
+                              >
+                                {st.place_badge}
+                              </div>
+                            )}
                             <input
-                              placeholder="Nome do local / restaurante..."
+                              placeholder="Nome do local / monumento / restaurante..."
                               value={st.title || ''}
                               onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { title: e.target.value })}
-                              className="df-input w-full px-2 py-1 text-xs font-medium"
+                              className="df-input w-full px-2 py-1 text-xs font-semibold"
                             />
-                            <input
-                              placeholder="Notas / Ref. Reserva (ex.: Mesa 4 pessoas às 13:45)"
-                              value={st.reservation_ref || ''}
-                              onChange={(e) =>
-                                updateWalkStop(selectedWaypoint.id, st.id, { reservation_ref: e.target.value })
-                              }
-                              className="df-input w-full px-2 py-1 text-[11px]"
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              <input
+                                placeholder="Ref. Reserva / Etiqueta rápida..."
+                                value={st.reservation_ref || ''}
+                                onChange={(e) =>
+                                  updateWalkStop(selectedWaypoint.id, st.id, { reservation_ref: e.target.value })
+                                }
+                                className="df-input w-full px-2 py-1 text-[11px]"
+                              />
+                              <input
+                                placeholder="Deslocação a pé seguinte (ex.: 250 m, 4 min)..."
+                                value={st.walk_to_next_label || ''}
+                                onChange={(e) =>
+                                  updateWalkStop(selectedWaypoint.id, st.id, { walk_to_next_label: e.target.value })
+                                }
+                                className="df-input w-full px-2 py-1 text-[11px]"
+                              />
+                            </div>
+                            <textarea
+                              rows={st.notes && st.notes.includes('
+') ? 3 : 2}
+                              placeholder="Descrição detalhada (chegada, detalhes da visita, dicas, partida)..."
+                              value={st.notes || ''}
+                              onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { notes: e.target.value })}
+                              className="df-input w-full px-2 py-1 text-[11px] leading-snug"
                             />
                           </div>
                           );
