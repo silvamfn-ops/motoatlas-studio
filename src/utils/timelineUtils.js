@@ -373,7 +373,7 @@ export function recalculateStageTimeline({
     // Calcula duração mínima exigida pelo Roteiro a Pé (sub_itinerary), se existir
     let walkMinStopMins = 0;
     const walkStops = Array.isArray(wp.sub_itinerary) ? wp.sub_itinerary : [];
-    if (walkStops.length > 0 && !wp.is_via_point) {
+    if (walkStops.length > 0) {
       let latestWalkEndLocal = null;
       for (const st of walkStops) {
         if (st && typeof st.time === 'string' && st.time.includes(':')) {
@@ -395,10 +395,12 @@ export function recalculateStageTimeline({
       }
     }
 
-    // Pontos de passagem (via points) e o destino final não acumulam tempo de paragem intermédia (exceto se houver circuito a pé explícito)
+    // Pontos incluídos no traçado (is_via_point) também podem ter tempo de paragem (ex: abastecimento, almoço, estacionamento),
+    // mantendo 0 min apenas quando o utilizador deixa a pausa a 0 (ex: mero desvio de estrada).
+    // O destino final não acumula pausa intermédia, exceto se tiver circuito a pé explícito.
     const isLast = index === waypoints.length - 1;
-    const baseStopMins = wp.is_via_point ? 0 : Math.max(0, Number(wp.stop_duration_minutes) || 0);
-    const stopMins = wp.is_via_point ? 0 : isLast && walkMinStopMins === 0 ? 0 : Math.max(baseStopMins, walkMinStopMins);
+    const baseStopMins = Math.max(0, Number(wp.stop_duration_minutes) || 0);
+    const stopMins = isLast && walkMinStopMins === 0 ? 0 : Math.max(baseStopMins, walkMinStopMins);
 
     totalStopMinutes += stopMins;
     currentRealMinutes += stopMins;

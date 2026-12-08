@@ -3374,7 +3374,7 @@ export default function StageBuilder({
                     {waypoints.length > 0 && (() => {
                       const totalStopMins = waypoints.reduce(
                         (acc, w, i) =>
-                          w.is_via_point || i === waypoints.length - 1
+                          i === waypoints.length - 1
                             ? acc
                             : acc + (Number(w.stop_duration_minutes) || 0),
                         0
@@ -3567,7 +3567,7 @@ export default function StageBuilder({
                                       🌍 {w.border_delta_minutes > 0 ? `+${w.border_delta_minutes / 60}h` : `${w.border_delta_minutes / 60}h`} ({resolveWaypointTimezoneOffset(w) === 60 ? 'ES' : resolveWaypointTimezoneOffset(w) === -60 ? 'AZ' : 'PT'})
                                     </span>
                                   )}
-                                  {Number(w.stop_duration_minutes) > 0 && !isVia && (
+                                  {Number(w.stop_duration_minutes) > 0 && (
                                     <span style={{ color: 'var(--warn)' }}>
                                       • ⏸️ {formatMinutesToHoursAndMinutes(w.stop_duration_minutes)}
                                     </span>
@@ -3741,7 +3741,6 @@ export default function StageBuilder({
                           min={0}
                           max={720}
                           step={5}
-                          disabled={Boolean(selectedWaypoint.is_via_point)}
                           value={selectedWaypoint.stop_duration_minutes ?? 0}
                           onChange={(e) => {
                             const mins = Math.max(0, parseInt(e.target.value, 10) || 0);
