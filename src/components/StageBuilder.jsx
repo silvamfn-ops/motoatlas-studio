@@ -248,6 +248,7 @@ export default function StageBuilder({
   const [showSavedListCard, setShowSavedListCard] = useState(true);
   const [stageDepartureTime, setStageDepartureTime] = useState('08:30');
   const [legDurationsMinutes, setLegDurationsMinutes] = useState(null);
+  const [routeAnnotations, setRouteAnnotations] = useState(null);
 
   // Pesquisa de locais / monumentos / moradas no mapa (Nominatim)
   const [mapSearchQuery, setMapSearchQuery] = useState('');
@@ -919,7 +920,7 @@ export default function StageBuilder({
     setStatusMsg(null);
 
     try {
-      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordString}?overview=full&geometries=geojson${excludeParam}`;
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordString}?overview=full&geometries=geojson&annotations=duration,distance${excludeParam}`;
       const response = await fetch(osrmUrl);
       if (!response.ok) {
         throw new Error(`Servidor de rotas respondeu com erro (${response.status})`);
@@ -944,9 +945,32 @@ export default function StageBuilder({
         ? bestRoute.legs.map((leg) => Math.round((leg.duration || 0) / 60))
         : null;
 
+      // Extrai anotações reais segmento-a-segmento (duração em segundos e distância em metros conforme limite de velocidade de cada estrada)
+      let extractedAnnotations = null;
+      if (Array.isArray(bestRoute.legs)) {
+        const allDurs = [];
+        const allDists = [];
+        for (const leg of bestRoute.legs) {
+          if (leg.annotation && Array.isArray(leg.annotation.duration)) {
+            allDurs.push(...leg.annotation.duration);
+            if (Array.isArray(leg.annotation.distance)) {
+              allDists.push(...leg.annotation.distance);
+            }
+          }
+        }
+        if (allDurs.length === rawCoords.length - 1) {
+          extractedAnnotations = {
+            coords: rawCoords,
+            durationsSec: allDurs,
+            distancesM: allDists.length === allDurs.length ? allDists : null,
+          };
+        }
+      }
+
       skipFitBoundsOnceRef.current = true;
       setRouteCoords(simplified);
       setLegDurationsMinutes(osrmLegsMins);
+      setRouteAnnotations(extractedAnnotations);
       setForm((prev) => ({
         ...prev,
         estimated_distance_km: newKm,
@@ -966,6 +990,8 @@ export default function StageBuilder({
         totalDistanceKm: newKm,
         totalRidingMinutes: newMinutes,
         legDurationsMinutes: osrmLegsMins,
+        segmentAnnotations: extractedAnnotations,
+        routePreference: activePref,
         maxAutonomyKm: idealRefuelKm,
       });
       setWaypoints(cascadedRes.updatedWaypoints);
@@ -1039,6 +1065,7 @@ export default function StageBuilder({
     skipFitBoundsOnceRef.current = true;
     setRouteCoords(baseRouteCoords);
     setLegDurationsMinutes(null);
+    setRouteAnnotations(null);
     setForm((prev) => ({
       ...prev,
       estimated_distance_km: roundedKm,
@@ -1264,6 +1291,8 @@ export default function StageBuilder({
       totalDistanceKm: form.estimated_distance_km,
       totalRidingMinutes: form.estimated_duration_minutes,
       legDurationsMinutes,
+      segmentAnnotations: routeAnnotations,
+      routePreference,
       maxAutonomyKm: idealRefuelKm,
     });
     return res.updatedWaypoints;
@@ -2321,6 +2350,7 @@ export default function StageBuilder({
     setBaseRouteCoords([]);
     setRouteHistory([]);
     setLegDurationsMinutes(null);
+    setRouteAnnotations(null);
     setStageDepartureTime('08:30');
     setWaypoints([]);
     setNearbyFuelStations([]);
@@ -2367,6 +2397,7 @@ export default function StageBuilder({
     setBaseRouteCoords([]);
     setRouteHistory([]);
     setLegDurationsMinutes(null);
+    setRouteAnnotations(null);
     setStageDepartureTime('08:30');
     setWaypoints([]);
     setStatusMsg(null);
@@ -3376,6 +3407,8 @@ export default function StageBuilder({
                                   totalDistanceKm: form.estimated_distance_km,
                                   totalRidingMinutes: form.estimated_duration_minutes,
                                   legDurationsMinutes,
+                                  segmentAnnotations: routeAnnotations,
+                                  routePreference,
                                   maxAutonomyKm: idealRefuelKm,
                                 });
                                 setWaypoints(res.updatedWaypoints);
@@ -3537,6 +3570,14 @@ export default function StageBuilder({
                                   {Number(w.stop_duration_minutes) > 0 && !isVia && (
                                     <span style={{ color: 'var(--warn)' }}>
                                       • ⏸️ {formatMinutesToHoursAndMinutes(w.stop_duration_minutes)}
+                                    </span>
+                                  )}
+                                  {w.leg_road_label && idx > 0 && (
+                                    <span
+                                      style={{ color: 'var(--muted)' }}
+                                      title={`Velocidade média estimada no troço: ${w.leg_avg_speed_kmh || '--'} km/h`}
+                                    >
+                                      • {w.leg_road_label} ({w.leg_avg_speed_kmh} km/h)
                                     </span>
                                   )}
                                   {w.fuel_warning && (

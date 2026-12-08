@@ -102,12 +102,190 @@ export function computeDurationMinutes(startStr, endStr) {
  * Deteta automaticamente passagens de fronteira (ex: Portugal -> Espanha = +1h) pelas coordenadas GPS
  * sem distorcer os tempos reais de condução nem de paragens.
  */
+
+/**
+ * Velocidades legais máximas e velocidades médias reais de cruzeiro por tipo de via (PT / ES)
+ */
+export const ROAD_SPEED_PROFILES = {
+  fastest: {
+    label: 'Autoestrada / Via Rápida',
+    maxLegalKmh: 120,
+    effectiveCruiseKmh: 112,
+  },
+  no_motorway: {
+    label: 'Estrada Nacional / Regional',
+    maxLegalKmh: 90,
+    effectiveCruiseKmh: 82,
+  },
+  no_motorway_toll: {
+    label: 'Nacionais / Secundárias',
+    maxLegalKmh: 90,
+    effectiveCruiseKmh: 76,
+  },
+  urban: {
+    label: 'Travessia Urbana / Local',
+    maxLegalKmh: 50,
+    effectiveCruiseKmh: 42,
+  },
+};
+
+/**
+ * Classifica o tipo de via de um troço com base na velocidade média calculada (km/h) e no perfil ativo
+ */
+export function classifySegmentRoadType(avgSpeedKmh, routePreference = 'fastest') {
+  const v = Number(avgSpeedKmh) || 0;
+  if (v <= 54) {
+    return { code: 'urban', icon: '🏙️', label: 'Urbano (máx. 50 km/h)', maxLegalKmh: 50 };
+  }
+  if (v >= 96 && routePreference === 'fastest') {
+    return { code: 'motorway', icon: '🛣️', label: 'Autoestrada (máx. 120 km/h)', maxLegalKmh: 120 };
+  }
+  return { code: 'national', icon: '🏞️', label: 'Nacional / IC (máx. 90 km/h)', maxLegalKmh: 90 };
+}
+
+function haversineDistanceKm(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length < 2 || b.length < 2) return 0;
+  const R = 6371;
+  const dLat = ((b[0] - a[0]) * Math.PI) / 180;
+  const dLon = ((b[1] - a[1]) * Math.PI) / 180;
+  const lat1 = (a[0] * Math.PI) / 180;
+  const lat2 = (b[0] * Math.PI) / 180;
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/**
+ * Calcula a duração exata (em minutos) para cada par consecutivo de waypoints ao longo da polilinha,
+ * utilizando as anotações reais de duração/velocidade do OSRM por segmento (que já respeitam os limites legais
+ * de velocidade de cada estrada: 120 km/h em AE, 90 km/h em Nacional, 50 km/h em Urbano) ou, na ausência
+ * delas (ex: GPX importado), estimando pela distância real e limite legal do tipo de via.
+ */
+export function computeWaypointLegMetrics({
+  waypoints = [],
+  segmentAnnotations = null, // { coords: [[lat,lon], ...], durationsSec: [...], distancesM: [...] }
+  routePreference = 'fastest',
+  totalDistanceKm = 0,
+  totalRidingMinutes = 0,
+}) {
+  if (!Array.isArray(waypoints) || waypoints.length < 2) {
+    return [];
+  }
+
+  // Caso 1: Temos anotações reais por segmento do OSRM (alta precisão por limite de velocidade de cada via)
+  if (
+    segmentAnnotations &&
+    Array.isArray(segmentAnnotations.coords) &&
+    segmentAnnotations.coords.length >= 2 &&
+    Array.isArray(segmentAnnotations.durationsSec) &&
+    segmentAnnotations.durationsSec.length === segmentAnnotations.coords.length - 1
+  ) {
+    const annCoords = segmentAnnotations.coords;
+    const annDurs = segmentAnnotations.durationsSec;
+    const annDists = Array.isArray(segmentAnnotations.distancesM) ? segmentAnnotations.distancesM : null;
+
+    // Pré-calcula acumulados de tempo (segundos) e distância (km) em cada vértice da polilinha OSRM
+    const cumSec = new Array(annCoords.length).fill(0);
+    const cumKm = new Array(annCoords.length).fill(0);
+    for (let i = 0; i < annDurs.length; i++) {
+      cumSec[i + 1] = cumSec[i] + Math.max(0, Number(annDurs[i]) || 0);
+      const segKm = annDists
+        ? Math.max(0, (Number(annDists[i]) || 0) / 1000)
+        : haversineDistanceKm(annCoords[i], annCoords[i + 1]);
+      cumKm[i + 1] = cumKm[i] + segKm;
+    }
+
+    // Projeta cada waypoint no vértice mais próximo da polilinha OSRM (respeitando ordem crescente)
+    let minSearchIdx = 0;
+    const projectedIndices = waypoints.map((wp) => {
+      const lat = Number(wp.latitude);
+      const lon = Number(wp.longitude);
+      if (isNaN(lat) || isNaN(lon)) return minSearchIdx;
+      let bestIdx = minSearchIdx;
+      let bestDist = Infinity;
+      for (let i = minSearchIdx; i < annCoords.length; i++) {
+        const d = haversineDistanceKm([lat, lon], annCoords[i]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      minSearchIdx = bestIdx;
+      return bestIdx;
+    });
+
+    const legs = [];
+    for (let i = 1; i < waypoints.length; i++) {
+      const idxA = projectedIndices[i - 1];
+      const idxB = Math.max(idxA, projectedIndices[i]);
+      const deltaSec = Math.max(0, cumSec[idxB] - cumSec[idxA]);
+      const deltaKm = Math.max(
+        0,
+        cumKm[idxB] - cumKm[idxA] ||
+          Math.max(0, (Number(waypoints[i].km_from_start) || 0) - (Number(waypoints[i - 1].km_from_start) || 0))
+      );
+
+      let legMins = Math.round(deltaSec / 60);
+      if (deltaKm > 0.3 && legMins === 0) {
+        legMins = 1;
+      }
+      const avgSpeedKmh = legMins > 0 ? Math.round((deltaKm / (legMins / 60)) * 10) / 10 : 0;
+      const roadClass = classifySegmentRoadType(avgSpeedKmh, routePreference);
+
+      legs.push({
+        minutes: legMins,
+        distanceKm: Math.round(deltaKm * 10) / 10,
+        avgSpeedKmh,
+        roadClass,
+      });
+    }
+    return legs;
+  }
+
+  // Caso 2: Sem anotações OSRM (ex: GPX importado ainda sem recálculo OSRM) -> usa km reais e velocidade legal do perfil de via
+  const profile = ROAD_SPEED_PROFILES[routePreference] || ROAD_SPEED_PROFILES.fastest;
+  const safeTotalKm = Number(totalDistanceKm) || 0;
+  const safeTotalRide = Number(totalRidingMinutes) || 0;
+  const globalAvgKmh =
+    safeTotalKm > 0 && safeTotalRide > 0
+      ? Math.min(profile.maxLegalKmh, Math.max(40, safeTotalKm / (safeTotalRide / 60)))
+      : profile.effectiveCruiseKmh;
+
+  const legs = [];
+  for (let i = 1; i < waypoints.length; i++) {
+    const prevKm = Number(waypoints[i - 1].km_from_start) || 0;
+    const currKm = Number(waypoints[i].km_from_start) || 0;
+    const deltaKm = Math.max(0, currKm - prevKm);
+
+    // Troços curtos (< 5 km) têm maior componente urbana; troços longos seguem a velocidade legal do perfil
+    const legSpeedKmh =
+      deltaKm <= 5
+        ? Math.min(globalAvgKmh, ROAD_SPEED_PROFILES.urban.effectiveCruiseKmh + 8)
+        : globalAvgKmh;
+
+    const legMins = deltaKm > 0 ? Math.max(1, Math.round((deltaKm / legSpeedKmh) * 60)) : 0;
+    const avgSpeedKmh = legMins > 0 ? Math.round((deltaKm / (legMins / 60)) * 10) / 10 : 0;
+    const roadClass = classifySegmentRoadType(avgSpeedKmh, routePreference);
+
+    legs.push({
+      minutes: legMins,
+      distanceKm: Math.round(deltaKm * 10) / 10,
+      avgSpeedKmh,
+      roadClass,
+    });
+  }
+  return legs;
+}
+
 export function recalculateStageTimeline({
   startTimeStr = '08:30',
   waypoints = [],
   totalDistanceKm = 0,
   totalRidingMinutes = 0,
   legDurationsMinutes = null,
+  segmentAnnotations = null,
+  routePreference = 'fastest',
   maxAutonomyKm = 230,
 }) {
   if (!Array.isArray(waypoints) || waypoints.length === 0) {
@@ -132,23 +310,40 @@ export function recalculateStageTimeline({
   const safeTotalKm = Number(totalDistanceKm) || 0;
   const safeTotalRide = Number(totalRidingMinutes) || 0;
 
+  // Só usa legDurationsMinutes diretos se corresponderem exatamente ao número de troços entre todos os waypoints (waypoints.length - 1)
+  const hasExactLegCount =
+    Array.isArray(legDurationsMinutes) && legDurationsMinutes.length === Math.max(0, waypoints.length - 1);
+
+  const computedLegMetrics = computeWaypointLegMetrics({
+    waypoints,
+    segmentAnnotations,
+    routePreference,
+    totalDistanceKm: safeTotalKm,
+    totalRidingMinutes: safeTotalRide,
+  });
+
   const updatedWaypoints = waypoints.map((wp, index) => {
     let legMinutes = 0;
+    let legAvgSpeedKmh = 0;
+    let legRoadClass = null;
 
     if (index > 0) {
-      if (Array.isArray(legDurationsMinutes) && typeof legDurationsMinutes[index - 1] === 'number') {
+      const metric = computedLegMetrics[index - 1];
+      if (segmentAnnotations && metric) {
+        legMinutes = metric.minutes;
+        legAvgSpeedKmh = metric.avgSpeedKmh;
+        legRoadClass = metric.roadClass;
+      } else if (hasExactLegCount && typeof legDurationsMinutes[index - 1] === 'number') {
         legMinutes = Math.max(0, Math.round(legDurationsMinutes[index - 1]));
-      } else {
         const prevKm = Number(waypoints[index - 1].km_from_start) || 0;
         const currKm = Number(wp.km_from_start) || 0;
         const deltaKm = Math.max(0, currKm - prevKm);
-
-        if (safeTotalKm > 0 && safeTotalRide > 0) {
-          legMinutes = Math.round((deltaKm / safeTotalKm) * safeTotalRide);
-        } else if (deltaKm > 0) {
-          // Estimativa conservadora de 68 km/h em estrada nacional/serra
-          legMinutes = Math.round((deltaKm / 68) * 60);
-        }
+        legAvgSpeedKmh = legMinutes > 0 ? Math.round((deltaKm / (legMinutes / 60)) * 10) / 10 : 0;
+        legRoadClass = classifySegmentRoadType(legAvgSpeedKmh, routePreference);
+      } else if (metric) {
+        legMinutes = metric.minutes;
+        legAvgSpeedKmh = metric.avgSpeedKmh;
+        legRoadClass = metric.roadClass;
       }
     }
 
@@ -220,6 +415,8 @@ export function recalculateStageTimeline({
       border_delta_minutes,
       stop_duration_minutes: stopMins,
       leg_duration_minutes: legMinutes,
+      leg_avg_speed_kmh: legAvgSpeedKmh,
+      leg_road_label: legRoadClass ? `${legRoadClass.icon} ${legRoadClass.label}` : '',
       arrival_time,
       departure_time,
       km_since_fuel: kmSinceFuel,
