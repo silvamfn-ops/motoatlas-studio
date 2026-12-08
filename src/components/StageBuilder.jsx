@@ -245,6 +245,7 @@ export default function StageBuilder({
   const [nearbyFuelStations, setNearbyFuelStations] = useState([]);
   const [searchingFuelStations, setSearchingFuelStations] = useState(false);
   const [fuelSearchError, setFuelSearchError] = useState('');
+  const [acknowledgedFuelKey, setAcknowledgedFuelKey] = useState('');
 
   // Drag-and-drop para reordenar passos do Roteiro a Pé pelo talão numérico
   const [draggedWalkStopIdx, setDraggedWalkStopIdx] = useState(null);
@@ -734,7 +735,14 @@ export default function StageBuilder({
 
   function handleAddSuggestedFuelStation(station) {
     const newId = crypto.randomUUID();
-    const kmPos = routeCoords.length > 0 ? computeKmFromStart(routeCoords, station.latitude, station.longitude) : station.kmAlongRoute;
+    const stageKm = Number(form.estimated_distance_km) || 0;
+    let kmPos =
+      routeCoords.length > 0
+        ? computeKmFromStart(routeCoords, station.latitude, station.longitude)
+        : station.kmAlongRoute;
+    if (stageKm > 0 && kmPos > stageKm) {
+      kmPos = Math.round(Math.max(0, stageKm - 0.5) * 10) / 10;
+    }
     skipFitBoundsOnceRef.current = true;
     setSelectedWaypointId(newId);
     setWaypoints((prev) => {
@@ -757,10 +765,11 @@ export default function StageBuilder({
           sub_itinerary: [],
           notes: `Abastecimento planeado (~${kmPos} km desde a partida).`,
         },
-      ].sort((a, b) => a.km_from_start - b.km_from_start);
+      ].sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
       return applyCascadeToWaypoints(next);
     });
     setNearbyFuelStations([]);
+    setFuelSearchError('');
     setStatusMsg({
       type: 'success',
       text: `Posto "${station.name}" adicionado ao km ${kmPos} e autonomia recalculada!`,
@@ -2077,7 +2086,25 @@ export default function StageBuilder({
       } else {
         setStageDepartureTime('08:30');
       }
-      setWaypoints(loadedWps);
+      // Recalcula alertas de autonomia dos pontos carregados com base nos km ideais atuais da mota
+      let runningFuelKm = 0;
+      const syncedWps = loadedWps.map((wp, idx) => {
+        const currKm = Number(wp.km_from_start) || 0;
+        const kmSinceFuel = Math.round((currKm - runningFuelKm) * 10) / 10;
+        const fuel_warning = kmSinceFuel > idealRefuelKm;
+        if (wp.waypoint_type === 'fuel' || idx === 0) {
+          runningFuelKm = currKm;
+        }
+        return {
+          ...wp,
+          km_since_fuel: kmSinceFuel,
+          fuel_warning,
+        };
+      });
+      setNearbyFuelStations([]);
+      setFuelSearchError('');
+      setAcknowledgedFuelKey('');
+      setWaypoints(syncedWps);
 
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -2126,7 +2153,20 @@ export default function StageBuilder({
         patch.is_via_point !== undefined ||
         patch.tz_mode !== undefined ||
         patch.manual_tz_offset_minutes !== undefined;
-      return affectsSchedule ? applyCascadeToWaypoints(mapped) : mapped;
+      const cascaded = affectsSchedule ? applyCascadeToWaypoints(mapped) : mapped;
+      if (patch.waypoint_type !== undefined || patch.km_from_start !== undefined) {
+        let lastFuelKm = 0;
+        return cascaded.map((wp, idx) => {
+          const currKm = Number(wp.km_from_start) || 0;
+          const kmSinceFuel = Math.round((currKm - lastFuelKm) * 10) / 10;
+          const fuel_warning = kmSinceFuel > idealRefuelKm;
+          if (wp.waypoint_type === 'fuel' || idx === 0) {
+            lastFuelKm = currKm;
+          }
+          return { ...wp, km_since_fuel: kmSinceFuel, fuel_warning };
+        });
+      }
+      return cascaded;
     });
   }
 
@@ -2752,148 +2792,149 @@ export default function StageBuilder({
                 )}
               </div>
 
-              {/* Monitor Inteligente de Autonomia da Mota & Sugestão de Postos */}
+              {/* Monitor Inteligente de Autonomia: só exibe aviso quando existe efetivamente um troço sem abastecimento acima dos km ideais */}
               {!isWalkingStage && (() => {
                 const stageKm = Number(form.estimated_distance_km) || 0;
+                const maxWpKm = waypoints.reduce((m, w) => Math.max(m, Number(w.km_from_start) || 0), 0);
+                const effectiveEndKm = Math.max(stageKm, maxWpKm);
+                if (effectiveEndKm === 0) return null;
+
                 const fuelStops = [...waypoints]
                   .filter((w) => w.waypoint_type === 'fuel')
                   .sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
 
-                // Verifica todos os troços sem abastecimento (0 -> 1º posto -> 2º posto -> fim da etapa)
+                // Verifica todos os troços contínuos sem abastecimento (0 -> 1º posto -> 2º posto -> fim da etapa)
                 const checkpoints = [
                   { km: 0, label: form.origin_name || 'Partida' },
                   ...fuelStops.map((f) => ({ km: Number(f.km_from_start) || 0, label: f.name })),
-                  ...(stageKm > 0 ? [{ km: stageKm, label: form.destination_name || 'Chegada' }] : []),
+                  { km: effectiveEndKm, label: form.destination_name || 'Chegada' },
                 ];
 
                 let longestDryLeg = 0;
                 let criticalRefuelKm = null;
+                let criticalLegStartKm = 0;
+                let criticalLegEndKm = effectiveEndKm;
+
                 for (let i = 1; i < checkpoints.length; i++) {
                   const legDist = Math.round((checkpoints[i].km - checkpoints[i - 1].km) * 10) / 10;
                   if (legDist > longestDryLeg) {
                     longestDryLeg = legDist;
                   }
                   if (legDist > idealRefuelKm && criticalRefuelKm === null) {
+                    criticalLegStartKm = checkpoints[i - 1].km;
+                    criticalLegEndKm = checkpoints[i].km;
                     criticalRefuelKm = Math.round((checkpoints[i - 1].km + idealRefuelKm) * 10) / 10;
                   }
                 }
 
-                // Também verifica se algum waypoint intermédio excede o limite
-                if (criticalRefuelKm === null) {
-                  const warnWp = waypoints.find((w) => w.fuel_warning);
-                  if (warnWp) {
-                    criticalRefuelKm = Math.min(Number(warnWp.km_from_start) || idealRefuelKm, idealRefuelKm);
-                    longestDryLeg = Math.max(longestDryLeg, Number(warnWp.km_since_fuel) || idealRefuelKm + 1);
-                  }
-                }
+                // Se todos os troços entre partida, postos ⛽ e chegada estão dentro do limite ideal, não emite qualquer aviso
+                if (criticalRefuelKm === null) return null;
 
-                if (stageKm === 0 && waypoints.length === 0) return null;
+                const alertSignature = `${editingStageId || 'new'}_${fuelStops.length}_${criticalRefuelKm}_${longestDryLeg}`;
+                if (acknowledgedFuelKey === alertSignature) return null;
 
-                const needsFuel = criticalRefuelKm !== null;
                 const exceedsTotalTank = longestDryLeg > totalBikeRangeKm;
-                const bikeLabel =
-                  riderProfile?.bikeBrand || riderProfile?.bikeModel
-                    ? `${riderProfile.bikeBrand} ${riderProfile.bikeModel}`.trim()
-                    : 'Mota do Gestor';
 
                 return (
                   <div
                     className="p-3 rounded-xl border space-y-2 text-xs"
-                    style={
-                      needsFuel
-                        ? {
-                            background: exceedsTotalTank ? 'rgba(239, 68, 68, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-                            borderColor: exceedsTotalTank ? 'var(--red)' : '#f59e0b',
-                          }
-                        : {
-                            background: 'rgba(16, 185, 129, 0.08)',
-                            borderColor: 'rgba(16, 185, 129, 0.35)',
-                          }
-                    }
+                    style={{
+                      background: exceedsTotalTank ? 'rgba(239, 68, 68, 0.12)' : 'rgba(245, 158, 11, 0.12)',
+                      borderColor: exceedsTotalTank ? 'var(--red)' : '#f59e0b',
+                    }}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-bold" style={{ color: needsFuel ? (exceedsTotalTank ? 'var(--red)' : 'var(--warn)') : 'var(--good)' }}>
-                        <span>{needsFuel ? '⚠️' : '⛽'}</span>
+                      <div
+                        className="flex items-center gap-1.5 font-bold"
+                        style={{ color: exceedsTotalTank ? 'var(--red)' : 'var(--warn)' }}
+                      >
+                        <span>⚠️</span>
                         <span>
-                          {needsFuel
-                            ? exceedsTotalTank
-                              ? `Perigo de falta de combustível! Troço de ${longestDryLeg} km (Autonomia máx.: ${totalBikeRangeKm} km)`
-                              : `Abastecimento recomendado! Troço de ${longestDryLeg} km (Limite ideal: ${idealRefuelKm} km)`
-                            : `Autonomia OK (${bikeLabel}: máx. ${longestDryLeg} km / limite ${idealRefuelKm} km)`}
+                          {exceedsTotalTank
+                            ? `Autonomia excedida! Troço de ${longestDryLeg} km sem abastecer (Máx. depósito: ${totalBikeRangeKm} km)`
+                            : `Abastecimento necessário! Troço de ${longestDryLeg} km sem abastecer (Ideal: ${idealRefuelKm} km)`}
                         </span>
                       </div>
 
-                      {onOpenGarage && (
-                        <button
-                          type="button"
-                          onClick={onOpenGarage}
-                          className="text-[10.5px] underline font-semibold shrink-0"
-                          style={{ color: 'var(--accent-bright)' }}
-                        >
-                          🏍️ Configurar mota
-                        </button>
-                      )}
-                    </div>
-
-                    {needsFuel && (
-                      <div className="space-y-2">
-                        <p className="text-[11px] m-0 leading-relaxed" style={{ color: 'var(--text)' }}>
-                          Atinges os <b>{idealRefuelKm} km</b> ideais por volta do <b>km {criticalRefuelKm}</b> desta etapa
-                          {riderProfile?.reserveKm ? ` (antes de entrar nos ${riderProfile.reserveKm} km de reserva)` : ''}.
-                        </p>
-
-                        <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center gap-2 shrink-0">
+                        {onOpenGarage && (
                           <button
                             type="button"
-                            disabled={searchingFuelStations}
-                            onClick={() => handleSearchFuelStationsAtCriticalZone(criticalRefuelKm)}
-                            className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white shadow-sm disabled:opacity-50"
-                            style={{ background: '#d97706' }}
+                            onClick={onOpenGarage}
+                            className="text-[10.5px] underline font-semibold"
+                            style={{ color: 'var(--accent-bright)' }}
                           >
-                            {searchingFuelStations
-                              ? '⏳ A procurar postos na zona...'
-                              : `⛽ Procurar Postos perto do km ${criticalRefuelKm}`}
+                            🏍️ Mota
                           </button>
-                        </div>
-
-                        {fuelSearchError && (
-                          <div className="text-[11px] font-medium" style={{ color: 'var(--warn)' }}>
-                            {fuelSearchError}
-                          </div>
                         )}
-
-                        {nearbyFuelStations.length > 0 && (
-                          <div
-                            className="rounded-lg border divide-y max-h-48 overflow-y-auto"
-                            style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
-                          >
-                            {nearbyFuelStations.map((st) => (
-                              <div
-                                key={st.id}
-                                className="p-2 flex items-center justify-between gap-2 text-[11px]"
-                                style={{ borderColor: 'var(--line)' }}
-                              >
-                                <div className="min-w-0 flex-1">
-                                  <div className="font-bold truncate">⛽ {st.name}</div>
-                                  <div style={{ color: 'var(--muted)' }}>
-                                    {st.locality ? `${st.locality} • ` : ''}
-                                    ~km {st.kmAlongRoute} da etapa ({st.distFromIdealKm} km do ponto ideal)
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleAddSuggestedFuelStation(st)}
-                                  className="px-2.5 py-1 rounded-lg font-semibold text-white shrink-0"
-                                  style={{ background: '#059669' }}
-                                >
-                                  + Adicionar ⛽
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setAcknowledgedFuelKey(alertSignature)}
+                          className="df-input px-2 py-0.5 text-[10.5px] font-semibold"
+                          title="Dispensar este aviso nesta sessão de edição"
+                        >
+                          ✕ Dispensar
+                        </button>
                       </div>
-                    )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-[11px] m-0 leading-relaxed" style={{ color: 'var(--text)' }}>
+                        Entre o <b>km {criticalLegStartKm}</b> e o <b>km {criticalLegEndKm}</b> percorres <b>{longestDryLeg} km</b> sem paragem ⛽. Atinges o limite ideal por volta do <b>km {criticalRefuelKm}</b>
+                        {riderProfile?.reserveKm ? ` (antes dos ${riderProfile.reserveKm} km de reserva)` : ''}.
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={searchingFuelStations}
+                          onClick={() => handleSearchFuelStationsAtCriticalZone(criticalRefuelKm)}
+                          className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white shadow-sm disabled:opacity-50"
+                          style={{ background: '#d97706' }}
+                        >
+                          {searchingFuelStations
+                            ? '⏳ A procurar postos na zona...'
+                            : `⛽ Procurar Postos perto do km ${criticalRefuelKm}`}
+                        </button>
+                      </div>
+
+                      {fuelSearchError && (
+                        <div className="text-[11px] font-medium" style={{ color: 'var(--warn)' }}>
+                          {fuelSearchError}
+                        </div>
+                      )}
+
+                      {nearbyFuelStations.length > 0 && (
+                        <div
+                          className="rounded-lg border divide-y max-h-48 overflow-y-auto"
+                          style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}
+                        >
+                          {nearbyFuelStations.map((st) => (
+                            <div
+                              key={st.id}
+                              className="p-2 flex items-center justify-between gap-2 text-[11px]"
+                              style={{ borderColor: 'var(--line)' }}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="font-bold truncate">⛽ {st.name}</div>
+                                <div style={{ color: 'var(--muted)' }}>
+                                  {st.locality ? `${st.locality} • ` : ''}
+                                  ~km {st.kmAlongRoute} da etapa ({st.distFromIdealKm} km do ponto ideal)
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleAddSuggestedFuelStation(st)}
+                                className="px-2.5 py-1 rounded-lg font-semibold text-white shrink-0"
+                                style={{ background: '#059669' }}
+                              >
+                                + Adicionar ⛽
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
