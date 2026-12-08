@@ -2667,16 +2667,14 @@ export default function StageBuilder({
       const narrativeHtml = (stage.editorial_narrative || '').trim()
         ? `<div class="narrative-box">
             <div class="section-kicker">📖 Apresentação da Etapa</div>
-            <div class="narrative-text">${escapeHtmlForPrint(stage.editorial_narrative.trim()).replace(/
-/g, '<br/>')}</div>
+            <div class="narrative-text">${escapeHtmlForPrint(stage.editorial_narrative.trim()).replace(/\n/g, '<br/>')}</div>
           </div>`
         : '';
 
       const alertsHtml = (stage.traffic_zbe_alerts || '').trim()
         ? `<div class="alert-box">
             <strong>⚠️ Alertas de Trânsito / ZBE / Fronteira:</strong>
-            <span>${escapeHtmlForPrint(stage.traffic_zbe_alerts.trim()).replace(/
-/g, '<br/>')}</span>
+            <span>${escapeHtmlForPrint(stage.traffic_zbe_alerts.trim()).replace(/\n/g, '<br/>')}</span>
           </div>`
         : '';
 
@@ -2735,8 +2733,7 @@ export default function StageBuilder({
                                 ${
                                   st.notes
                                     ? `<div class="walk-notes">${escapeHtmlForPrint(st.notes).replace(
-                                        /
-/g,
+                                        /\n/g,
                                         '<br/>'
                                       )}</div>`
                                     : ''
@@ -2797,8 +2794,7 @@ export default function StageBuilder({
                   </div>
                   ${
                     (wp.notes || '').trim()
-                      ? `<div class="wp-notes">${escapeHtmlForPrint(wp.notes.trim()).replace(/
-/g, '<br/>')}</div>`
+                      ? `<div class="wp-notes">${escapeHtmlForPrint(wp.notes.trim()).replace(/\n/g, '<br/>')}</div>`
                       : ''
                   }
                   ${walkSubHtml}
