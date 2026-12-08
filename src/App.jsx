@@ -12,7 +12,7 @@ import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 
 applyMagicLinkIfPresent();
 

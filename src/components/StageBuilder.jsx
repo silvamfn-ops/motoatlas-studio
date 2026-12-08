@@ -207,6 +207,9 @@ export default function StageBuilder({
 
   const [recalculatingRoute, setRecalculatingRoute] = useState(false);
   const [autoRecalcOnToggle, setAutoRecalcOnToggle] = useState(true);
+  const [routePreference, setRoutePreference] = useState('fastest');
+  const routeHoverHandleRef = useRef(null);
+  const isDraggingRouteHandleRef = useRef(false);
 
   const [tripPois, setTripPois] = useState([]);
   const [savedStages, setSavedStages] = useState([]);
@@ -795,14 +798,19 @@ export default function StageBuilder({
     return null;
   }
 
-  // Recalcula o percurso por estrada (OSRM) a partir do tracado base original passando apenas pelos pontos com is_via_point = true
-  async function recalculateRoadWithViaPoints(currentWaypointsList = waypoints, saveSnapshotBefore = true) {
+  // Recalcula o percurso por estrada (OSRM) passando pelos pontos obrigatorios e respeitando o perfil de via escolhido
+  async function recalculateRoadWithViaPoints(
+    currentWaypointsList = waypoints,
+    saveSnapshotBefore = true,
+    overridePreference = null
+  ) {
+    const activePref = overridePreference || routePreference;
     const viaWps = [...currentWaypointsList]
       .filter((w) => Boolean(w.is_via_point))
       .sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
 
-    // Se ja nao restar nenhum ponto obrigatorio e existir o tracado base original GPX/KMZ, repoe-o diretamente!
-    if (viaWps.length === 0 && baseRouteCoords.length >= 2) {
+    // Apenas repoe o GPX/KMZ original se nao houver pontos obrigatorios E o perfil estiver no modo padrao ('fastest') sem override
+    if (viaWps.length === 0 && baseRouteCoords.length >= 2 && activePref === 'fastest' && !overridePreference) {
       if (saveSnapshotBefore) {
         pushRouteSnapshot(routeCoords, waypoints, form.estimated_distance_km, form.estimated_duration_minutes);
       }
@@ -825,7 +833,7 @@ export default function StageBuilder({
       );
       setStatusMsg({
         type: 'success',
-        text: `Sem pontos obrigatórios ativos: traçado base original reposto (${restoredKm} km).`,
+        text: `Traçado base original reposto (${restoredKm} km).`,
       });
       return;
     }
@@ -863,11 +871,25 @@ export default function StageBuilder({
       .map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)}`)
       .join(';');
 
+    const excludeParam =
+      activePref === 'no_motorway'
+        ? '&exclude=motorway'
+        : activePref === 'no_motorway_toll'
+        ? '&exclude=motorway,toll'
+        : '';
+
+    const prefLabel =
+      activePref === 'no_motorway'
+        ? 'Evitar Autoestradas'
+        : activePref === 'no_motorway_toll'
+        ? 'Nacionais (Sem AE nem Portagens)'
+        : 'Rápido / Com Autoestrada';
+
     setRecalculatingRoute(true);
     setStatusMsg(null);
 
     try {
-      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordString}?overview=full&geometries=geojson`;
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordString}?overview=full&geometries=geojson${excludeParam}`;
       const response = await fetch(osrmUrl);
       if (!response.ok) {
         throw new Error(`Servidor de rotas respondeu com erro (${response.status})`);
@@ -914,10 +936,10 @@ export default function StageBuilder({
         type: 'success',
         text:
           viaWps.length > 0
-            ? `Traçado recalculado passando por ${viaWps.length} ponto(s) obrigatório(s): ${newKm} km (${Math.floor(
+            ? `Percurso [${prefLabel}] recalculado por ${viaWps.length} ponto(s) de passagem: ${newKm} km (${Math.floor(
                 newMinutes / 60
               )}h ${newMinutes % 60}m).`
-            : `Traçado direto recalculado (sem desvios): ${newKm} km (${Math.floor(newMinutes / 60)}h ${
+            : `Percurso [${prefLabel}] calculado: ${newKm} km (${Math.floor(newMinutes / 60)}h ${
                 newMinutes % 60
               }m).`,
       });
@@ -929,6 +951,45 @@ export default function StageBuilder({
     } finally {
       setRecalculatingRoute(false);
     }
+  }
+
+  function handleRubberBandRouteDrag(droppedLatLng) {
+    const coords = routeCoordsRef.current;
+    const kmPos = computeKmFromStart(coords, droppedLatLng.lat, droppedLatLng.lng);
+    const prevSnapshot = {
+      routeCoords: coords,
+      waypoints,
+      km: form.estimated_distance_km,
+      dur: form.estimated_duration_minutes,
+    };
+
+    const viaCount = waypoints.filter((w) => w.is_via_point).length + 1;
+    const newViaId = crypto.randomUUID();
+    const newViaWp = {
+      id: newViaId,
+      name: `Desvio na Rota #${viaCount}`,
+      waypoint_type: 'via_point',
+      latitude: droppedLatLng.lat,
+      longitude: droppedLatLng.lng,
+      km_from_start: kmPos,
+      arrival_time: '',
+      departure_time: '',
+      stop_duration_minutes: 0,
+      is_via_point: true,
+      tz_mode: 'auto',
+      detected_tz_offset_minutes: detectTimezoneOffsetMinutes(droppedLatLng.lat, droppedLatLng.lng),
+      manual_tz_offset_minutes: detectTimezoneOffsetMinutes(droppedLatLng.lat, droppedLatLng.lng),
+      sub_itinerary: [],
+      notes: 'Ponto de passagem criado ao arrastar o traçado no mapa.',
+    };
+
+    skipFitBoundsOnceRef.current = true;
+    const updatedList = [...waypoints, newViaWp].sort(
+      (a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0)
+    );
+    setWaypoints(updatedList);
+    pushRouteSnapshot(prevSnapshot.routeCoords, prevSnapshot.waypoints, prevSnapshot.km, prevSnapshot.dur);
+    recalculateRoadWithViaPoints(updatedList, false);
   }
 
   function handleRestoreOriginalRoute() {
@@ -1734,6 +1795,72 @@ export default function StageBuilder({
         weight: 5,
         opacity: 0.95,
       }).addTo(layerGroup.current);
+
+      // Arrastar o percurso diretamente no mapa (estilo Google Maps rubber-banding)
+      if (!activePreview && isFormDrawerOpen && !isWalkingStage) {
+        const hoverIcon = L.divIcon({
+          className: '',
+          html: `<div style="width:16px;height:16px;border-radius:999px;background:#ffffff;border:3.5px solid #2563eb;box-shadow:0 2px 8px rgba(0,0,0,0.45);cursor:grab;" title="Arrasta para desviar o percurso para outra estrada"></div>`,
+          iconSize: [16, 16],
+          iconAnchor: [8, 8],
+        });
+
+        const hoverHandle = L.marker(displayRouteCoords[0], {
+          icon: hoverIcon,
+          draggable: true,
+          zIndexOffset: 900,
+          opacity: 0,
+        }).addTo(layerGroup.current);
+        routeHoverHandleRef.current = hoverHandle;
+
+        let previewRubberLine = null;
+
+        poly.on('mousemove', (e) => {
+          if (isDraggingRouteHandleRef.current) return;
+          hoverHandle.setLatLng(e.latlng);
+          hoverHandle.setOpacity(1);
+        });
+
+        poly.on('mouseout', () => {
+          if (!isDraggingRouteHandleRef.current) {
+            setTimeout(() => {
+              if (!isDraggingRouteHandleRef.current && routeHoverHandleRef.current) {
+                routeHoverHandleRef.current.setOpacity(0);
+              }
+            }, 350);
+          }
+        });
+
+        hoverHandle.on('dragstart', (e) => {
+          isDraggingRouteHandleRef.current = true;
+          const startPos = e.target.getLatLng();
+          previewRubberLine = L.polyline([startPos, startPos], {
+            color: '#2563eb',
+            weight: 3,
+            dashArray: '6, 6',
+            opacity: 0.85,
+          }).addTo(layerGroup.current);
+        });
+
+        hoverHandle.on('drag', (e) => {
+          if (previewRubberLine) {
+            const pts = previewRubberLine.getLatLngs();
+            previewRubberLine.setLatLngs([pts[0], e.target.getLatLng()]);
+          }
+        });
+
+        hoverHandle.on('dragend', (e) => {
+          isDraggingRouteHandleRef.current = false;
+          if (previewRubberLine) {
+            layerGroup.current.removeLayer(previewRubberLine);
+            previewRubberLine = null;
+          }
+          const finalPos = e.target.getLatLng();
+          hoverHandle.setOpacity(0);
+          handleRubberBandRouteDrag(finalPos);
+        });
+      }
+
       if (!skipFitBoundsOnceRef.current) {
         mapInstance.current.fitBounds(poly.getBounds(), { padding: [30, 30] });
       }
@@ -1859,7 +1986,7 @@ export default function StageBuilder({
         });
       }
     });
-  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, previewStage, previewWaypoints, selectedWaypointId, waypointCategories, searchPreviewPin]);
+  }, [routeCoords, waypoints, mapViewMode, savedStages, editingStageId, previewStage, previewWaypoints, selectedWaypointId, waypointCategories, searchPreviewPin, isFormDrawerOpen, isWalkingStage]);
 
   function applyExtractedRoute(pts, fileName, extractedPins = []) {
     if (pts.length === 0) {
@@ -3072,26 +3199,56 @@ export default function StageBuilder({
                     style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
                   >
                     {!isWalkingStage && (
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={autoRecalcOnToggle}
-                          onChange={(e) => setAutoRecalcOnToggle(e.target.checked)}
-                        />
-                        <span>Recalcular ao marcar/apagar 🛣️</span>
-                      </label>
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <label className="font-semibold flex items-center gap-1" style={{ color: 'var(--muted)' }}>
+                          <span>🧭 Perfil de Estrada:</span>
+                        </label>
+                        <select
+                          value={routePreference}
+                          disabled={recalculatingRoute}
+                          onChange={(e) => {
+                            const nextPref = e.target.value;
+                            setRoutePreference(nextPref);
+                            if (routeCoords.length >= 2 || baseRouteCoords.length >= 2 || (form.origin_name && form.destination_name)) {
+                              recalculateRoadWithViaPoints(waypoints, true, nextPref);
+                            }
+                          }}
+                          className="df-input px-2 py-1 text-[11px] font-semibold"
+                        >
+                          <option value="fastest">🛣️ Rápido (Com Autoestrada)</option>
+                          <option value="no_motorway">🏞️ Evitar Autoestradas</option>
+                          <option value="no_motorway_toll">⛰️ Nacionais (Sem AE nem Portagens)</option>
+                        </select>
+                      </div>
 
-                      <button
-                        type="button"
-                        disabled={recalculatingRoute}
-                        onClick={() => recalculateRoadWithViaPoints(waypoints, true)}
-                        className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold text-white disabled:opacity-50"
-                        style={{ background: 'var(--accent)' }}
-                        title="Recalcular estrada passando apenas pelos pontos com 🛣️ ativo"
-                      >
-                        {recalculatingRoute ? '⏳...' : '🛣️ Recalcular agora'}
-                      </button>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={autoRecalcOnToggle}
+                            onChange={(e) => setAutoRecalcOnToggle(e.target.checked)}
+                          />
+                          <span>Recalcular ao marcar/arrastar 🛣️</span>
+                        </label>
+
+                        <button
+                          type="button"
+                          disabled={recalculatingRoute}
+                          onClick={() => recalculateRoadWithViaPoints(waypoints, true)}
+                          className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold text-white disabled:opacity-50"
+                          style={{ background: 'var(--accent)' }}
+                          title="Recalcular estrada passando pelos pontos de passagem e perfil selecionado"
+                        >
+                          {recalculatingRoute ? '⏳...' : '🛣️ Recalcular agora'}
+                        </button>
+                      </div>
+
+                      {routeCoords.length > 0 && (
+                        <div className="text-[10.5px]" style={{ color: 'var(--muted)' }}>
+                          💡 Dica: Passa o rato sobre a linha azul no mapa e <b>arrasta o círculo branco</b> para desviar o percurso para qualquer via.
+                        </div>
+                      )}
                     </div>
                     )}
 
