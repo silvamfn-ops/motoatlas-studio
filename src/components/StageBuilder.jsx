@@ -218,7 +218,8 @@ export default function StageBuilder({
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
 
-  const [mapViewMode, setMapViewMode] = useState('single');
+  const [mapViewMode, setMapViewMode] = useState('all');
+  const [isFormDrawerOpen, setIsFormDrawerOpen] = useState(false);
   const [isMapDetached, setIsMapDetached] = useState(false);
   const [hasSecondMonitor, setHasSecondMonitor] = useState(() => {
     try {
@@ -1648,7 +1649,7 @@ export default function StageBuilder({
       clearTimeout(t1);
       clearTimeout(t2);
     };
-  }, [showSavedListCard, showStageDetailsSection, summaryLevel]);
+  }, [showSavedListCard, showStageDetailsSection, summaryLevel, isFormDrawerOpen]);
 
   useEffect(() => {
     if (!layerGroup.current || !mapInstance.current) return;
@@ -1670,10 +1671,11 @@ export default function StageBuilder({
         if (pts.length > 0) {
           const color = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
           L.polyline(pts, { color: '#FFFFFF', weight: 7, opacity: 0.75 }).addTo(layerGroup.current);
-          L.polyline(pts, { color, weight: 4.5, opacity: 0.95 })
+          L.polyline(pts, { color, weight: 5, opacity: 0.95 })
             .bindPopup(
               `<b>Dia ${st.day_number}: ${st.title}</b><br>${st.origin_name} → ${st.destination_name}<br>${st.estimated_distance_km} km`
             )
+            .on('click', () => handlePreviewStage(st))
             .addTo(layerGroup.current);
 
           pts.forEach((p) => allBounds.push(p));
@@ -1930,6 +1932,8 @@ export default function StageBuilder({
   async function handleRouteFileUpload(e) {
     const file = e.target.files?.[0];
     if (!file) return;
+    setIsFormDrawerOpen(true);
+    setShowBuilderCard(true);
     const lower = file.name.toLowerCase();
 
     try {
@@ -1968,6 +1972,9 @@ export default function StageBuilder({
   function clearPreviewStage() {
     setPreviewStage(null);
     setPreviewWaypoints([]);
+    if (!editingStageId && !isFormDrawerOpen) {
+      setMapViewMode('all');
+    }
   }
 
   async function handlePreviewStage(stage) {
@@ -1979,6 +1986,7 @@ export default function StageBuilder({
 
     setLoadingPreview(true);
     setShowBuilderCard(true);
+    setIsFormDrawerOpen(false);
     setMapViewMode('single');
     setSelectedWaypointId(null);
 
@@ -2026,6 +2034,7 @@ export default function StageBuilder({
       if (wpErr) throw wpErr;
 
       setEditingStageId(stage.id);
+      setIsFormDrawerOpen(true);
       setShowStageDetailsSection(false);
       setShowStageIntroQuickBox(true);
       const loadedRoadType =
@@ -2114,9 +2123,58 @@ export default function StageBuilder({
     }
   }
 
+  function startCreatingNewStage() {
+    clearPreviewStage();
+    setEditingStageId(null);
+    setIsFormDrawerOpen(true);
+    setShowBuilderCard(true);
+    setShowStageDetailsSection(true);
+    setShowStageIntroQuickBox(false);
+    setSelectedWaypointId(null);
+    setMapClickTarget('moto');
+    setMapViewMode('single');
+    setRouteCoords([]);
+    setBaseRouteCoords([]);
+    setRouteHistory([]);
+    setLegDurationsMinutes(null);
+    setStageDepartureTime('08:30');
+    setWaypoints([]);
+    setNearbyFuelStations([]);
+    setFuelSearchError('');
+    setAcknowledgedFuelKey('');
+    setStatusMsg(null);
+
+    const sorted = [...savedStages].sort((a, b) => (a.day_number || 0) - (b.day_number || 0));
+    const lastStage = sorted.length > 0 ? sorted[sorted.length - 1] : null;
+    const nextDay = lastStage ? (Number(lastStage.day_number) || 0) + 1 : 1;
+    let nextDate = '';
+    if (lastStage?.stage_date) {
+      const dt = new Date(`${lastStage.stage_date}T12:00:00`);
+      if (!Number.isNaN(dt.getTime())) {
+        dt.setDate(dt.getDate() + 1);
+        nextDate = dt.toISOString().slice(0, 10);
+      }
+    }
+
+    setForm({
+      day_number: nextDay,
+      stage_date: nextDate,
+      title: '',
+      origin_name: lastStage?.destination_name || '',
+      destination_name: '',
+      estimated_distance_km: 0,
+      estimated_duration_minutes: 0,
+      traffic_zbe_alerts: '',
+      editorial_narrative: '',
+      road_type: 'motorcycle',
+    });
+  }
+
   function cancelEditing(resetDay = true) {
     clearPreviewStage();
     setEditingStageId(null);
+    setIsFormDrawerOpen(false);
+    setMapViewMode('all');
     setShowStageDetailsSection(true);
     setShowStageIntroQuickBox(false);
     setSelectedWaypointId(null);
@@ -2293,6 +2351,8 @@ export default function StageBuilder({
 
       const wasEditing = Boolean(editingStageId);
       setEditingStageId(null);
+      setIsFormDrawerOpen(false);
+      setMapViewMode('all');
       setShowStageDetailsSection(true);
       setShowStageIntroQuickBox(false);
       setSelectedWaypointId(null);
@@ -2365,26 +2425,49 @@ export default function StageBuilder({
         style={editingStageId ? { borderColor: 'var(--accent-bright)' } : undefined}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setShowBuilderCard(!showBuilderCard)}
-            className="flex items-center gap-2 text-left"
-          >
-            <h2 className="text-lg font-bold m-0">
-              {editingStageId ? '✎ Editar Etapa Guardada' : '🗺️ Construtor de Etapa & Mapa'}
-            </h2>
-            <span className="text-xs" style={{ color: 'var(--muted)' }}>
-              {showBuilderCard ? '▴' : '▾'}
-            </span>
-          </button>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowBuilderCard(!showBuilderCard)}
+              className="flex items-center gap-2 text-left"
+            >
+              <h2 className="text-lg font-bold m-0">
+                {editingStageId
+                  ? `✎ Editar Etapa — Dia ${form.day_number}`
+                  : isFormDrawerOpen
+                  ? `➕ Criar Nova Etapa — Dia ${form.day_number}`
+                  : '🌍 Panorama da Viagem & Mapa Global'}
+              </h2>
+              <span className="text-xs" style={{ color: 'var(--muted)' }}>
+                {showBuilderCard ? '▴' : '▾'}
+              </span>
+            </button>
+          </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div
               className="inline-flex p-0.5 rounded-xl border text-xs"
               style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
               role="group"
               aria-label="Modo de visualização do mapa"
             >
+              <button
+                type="button"
+                onClick={() => {
+                  clearPreviewStage();
+                  setMapViewMode('all');
+                }}
+                className={`px-3 py-1 rounded-lg font-semibold transition ${
+                  mapViewMode === 'all' ? 'text-white' : ''
+                }`}
+                style={
+                  mapViewMode === 'all'
+                    ? { background: 'var(--accent)' }
+                    : { color: 'var(--muted)' }
+                }
+              >
+                🗺️ Todas as etapas ({savedStages.length})
+              </button>
               <button
                 type="button"
                 onClick={() => setMapViewMode('single')}
@@ -2398,20 +2481,6 @@ export default function StageBuilder({
                 }
               >
                 📍 Etapa ativa
-              </button>
-              <button
-                type="button"
-                onClick={() => setMapViewMode('all')}
-                className={`px-3 py-1 rounded-lg font-semibold transition ${
-                  mapViewMode === 'all' ? 'text-white' : ''
-                }`}
-                style={
-                  mapViewMode === 'all'
-                    ? { background: 'var(--accent)' }
-                    : { color: 'var(--muted)' }
-                }
-              >
-                🗺️ Todas as etapas ({savedStages.length})
               </button>
             </div>
 
@@ -2447,15 +2516,27 @@ export default function StageBuilder({
               </button>
             )}
 
-            {editingStageId && (
+            {isFormDrawerOpen ? (
               <button
                 type="button"
                 onClick={() => cancelEditing()}
                 className="df-input px-2.5 py-1.5 text-xs font-semibold"
+                title="Fechar editor e regressar ao panorama global da viagem"
               >
-                ✕ Cancelar
+                ✕ Fechar Editor
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={startCreatingNewStage}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-white shadow-sm inline-flex items-center gap-1.5"
+                style={{ background: '#059669' }}
+              >
+                <span>➕</span>
+                <span>Nova Etapa</span>
               </button>
             )}
+
             <label
               className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white shadow-sm"
               style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
@@ -2467,6 +2548,27 @@ export default function StageBuilder({
           </div>
         </div>
 
+        {statusMsg && !isFormDrawerOpen && (
+          <div
+            className="mt-3 p-3 rounded-xl text-xs font-medium border flex items-center justify-between gap-2"
+            style={
+              statusMsg.type === 'success'
+                ? { background: 'rgba(16,185,129,0.12)', borderColor: 'var(--good)', color: 'var(--good)' }
+                : statusMsg.type === 'info'
+                ? { background: 'rgba(107,165,216,0.12)', borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                : { background: 'rgba(239,68,68,0.12)', borderColor: 'var(--red)', color: 'var(--red)' }
+            }
+          >
+            <span>
+              {statusMsg.type === 'success' ? '✅ ' : statusMsg.type === 'info' ? '⏳ ' : '⚠️ '}
+              {statusMsg.text}
+            </span>
+            <button type="button" onClick={() => setStatusMsg(null)} className="font-bold px-1">
+              ✕
+            </button>
+          </div>
+        )}
+
         {showBuilderCard && (
           <div
             className={`grid grid-cols-1 lg:grid-cols-12 gap-5 mt-4 pt-4 border-t ${
@@ -2474,6 +2576,7 @@ export default function StageBuilder({
             }`}
             style={{ borderColor: 'var(--line)' }}
           >
+            {isFormDrawerOpen && (
             <form
               onSubmit={handleSave}
               className={`${isMapDetached ? 'lg:col-span-12' : 'lg:col-span-5'} ${
@@ -3668,6 +3771,7 @@ export default function StageBuilder({
                   : '💾 Guardar Nova Etapa'}
               </button>
             </form>
+            )}
 
             {isMapDetached ? (
               <div
@@ -3705,12 +3809,52 @@ export default function StageBuilder({
               </div>
             ) : (
             /* Painel do Mapa com Barra Expansivel & Gestor de Categorias */
-            <div className="lg:col-span-7 space-y-2 flex flex-col">
+            <div className={`${isFormDrawerOpen ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-2 flex flex-col`}>
               <div
                 className="p-2 rounded-xl border space-y-2"
                 style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
               >
-                {mapViewMode === 'single' ? (
+                {!isFormDrawerOpen ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold" style={{ color: 'var(--accent-bright)' }}>
+                        🗺️ {savedStages.length > 0 ? 'Etapas da viagem no mapa:' : 'Viagem ainda sem etapas criadas'}
+                      </span>
+                      {savedStages.map((st, idx) => {
+                        const c = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
+                        const isSelectedPrev = previewStage?.id === st.id;
+                        return (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => handlePreviewStage(st)}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium transition hover:opacity-90"
+                            style={
+                              isSelectedPrev
+                                ? { background: 'rgba(107, 165, 216, 0.2)', borderColor: 'var(--accent-bright)', color: 'var(--accent-bright)' }
+                                : { background: 'var(--surface)', borderColor: 'var(--line)' }
+                            }
+                            title={`Focar Dia ${st.day_number}: ${st.title}`}
+                          >
+                            <i
+                              style={{
+                                display: 'inline-block',
+                                width: '9px',
+                                height: '9px',
+                                borderRadius: '99px',
+                                background: c,
+                              }}
+                            />
+                            Dia {st.day_number}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                      Clica num dia para focar no mapa ou usa <b>➕ Nova Etapa</b> / <b>✎ Editar</b> abaixo.
+                    </span>
+                  </div>
+                ) : mapViewMode === 'single' ? (
                   <>
                     {/* Barra de Pesquisa Rapida de Locais / Monumentos no Mapa */}
                     <div className="space-y-1.5 pb-2 border-b" style={{ borderColor: 'var(--line)' }}>
@@ -4177,16 +4321,14 @@ export default function StageBuilder({
             </span>
           </button>
 
-          {editingStageId && (
-            <button
-              type="button"
-              onClick={() => cancelEditing()}
-              className="text-xs font-semibold underline"
-              style={{ color: 'var(--accent-bright)' }}
-            >
-              + Nova etapa
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => startCreatingNewStage()}
+            className="px-3 py-1 rounded-lg text-xs font-semibold text-white"
+            style={{ background: '#059669' }}
+          >
+            ➕ Nova Etapa
+          </button>
         </div>
 
         {showSavedListCard && (
