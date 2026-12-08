@@ -3454,7 +3454,7 @@ export default function StageBuilder({
                         !showSavedListCard ? 'flex-1 min-h-[180px] max-h-[55vh]' : 'max-h-[340px]'
                       }`}
                     >
-                      {waypoints.map((w) => {
+                      {waypoints.map((w, idx) => {
                         const isSelected = w.id === selectedWaypointId;
                         const isVia = Boolean(w.is_via_point);
                         const walkCount = Array.isArray(w.sub_itinerary) ? w.sub_itinerary.length : 0;
