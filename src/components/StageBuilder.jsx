@@ -207,6 +207,15 @@ export default function StageBuilder({
 
   const [recalculatingRoute, setRecalculatingRoute] = useState(false);
   const [autoRecalcOnToggle, setAutoRecalcOnToggle] = useState(true);
+  const autoRecalcOnToggleRef = useRef(true);
+  const recalcFnRef = useRef(null);
+
+  function isDefaultMandatoryStopType(wpType) {
+    // Pontos puramente informativos (radar/ZBE ou portagem) ficam apenas como marcador;
+    // paragens reais (estacionamento motas, combustível, restaurante, hotel, oficina, café, miradouro, ponto de encontro)
+    // são automaticamente passagem obrigatória na rota.
+    return wpType !== 'zbe_warning' && wpType !== 'toll';
+  }
   const [routePreference, setRoutePreference] = useState('fastest');
   const routeHoverHandleRef = useRef(null);
   const isDraggingRouteHandleRef = useRef(false);
@@ -307,6 +316,10 @@ export default function StageBuilder({
   useEffect(() => {
     activeToolRef.current = activeTool;
   }, [activeTool]);
+
+  useEffect(() => {
+    autoRecalcOnToggleRef.current = autoRecalcOnToggle;
+  }, [autoRecalcOnToggle]);
 
   useEffect(() => {
     routeCoordsRef.current = routeCoords;
@@ -510,44 +523,55 @@ export default function StageBuilder({
     if (isWalkDay) {
       setMapClickTarget('walk');
     }
-    setWaypoints((prev) =>
-      [
-        ...prev,
-        {
-          id: newId,
-          name: searchPreviewPin.name,
-          waypoint_type: effectiveTool,
-          latitude: searchPreviewPin.latitude,
-          longitude: searchPreviewPin.longitude,
-          km_from_start: kmFromStart,
-          arrival_time: isWalkDay ? '09:30' : effectiveTool === 'moto_parking' ? '12:00' : '',
-          departure_time: isWalkDay ? '18:30' : effectiveTool === 'moto_parking' ? '15:00' : '',
-          stop_duration_minutes: isWalkDay
-            ? 480
-            : effectiveTool === 'moto_parking'
-            ? 120
-            : effectiveTool === 'restaurant'
-            ? 75
-            : effectiveTool === 'fuel' || effectiveTool === 'coffee_stop'
-            ? 20
-            : effectiveTool === 'viewpoint'
-            ? 15
-            : 0,
-          is_via_point: false,
-          tz_mode: 'auto',
-          detected_tz_offset_minutes: detectTimezoneOffsetMinutes(
-            searchPreviewPin.latitude,
-            searchPreviewPin.longitude
-          ),
-          manual_tz_offset_minutes: detectTimezoneOffsetMinutes(
-            searchPreviewPin.latitude,
-            searchPreviewPin.longitude
-          ),
-          sub_itinerary: [],
-          notes: searchPreviewPin.displayName !== searchPreviewPin.name ? searchPreviewPin.displayName : '',
-        },
-      ].sort((a, b) => a.km_from_start - b.km_from_start)
-    );
+    const autoVia = !isWalkDay && isDefaultMandatoryStopType(effectiveTool);
+    const nextList = [
+      ...waypoints,
+      {
+        id: newId,
+        name: searchPreviewPin.name,
+        waypoint_type: effectiveTool,
+        latitude: searchPreviewPin.latitude,
+        longitude: searchPreviewPin.longitude,
+        km_from_start: kmFromStart,
+        arrival_time: isWalkDay ? '09:30' : '',
+        departure_time: isWalkDay ? '18:30' : '',
+        stop_duration_minutes: isWalkDay
+          ? 480
+          : effectiveTool === 'moto_parking'
+          ? 120
+          : effectiveTool === 'restaurant'
+          ? 75
+          : effectiveTool === 'fuel' || effectiveTool === 'coffee_stop'
+          ? 20
+          : effectiveTool === 'viewpoint'
+          ? 15
+          : 0,
+        is_via_point: autoVia,
+        tz_mode: 'auto',
+        detected_tz_offset_minutes: detectTimezoneOffsetMinutes(
+          searchPreviewPin.latitude,
+          searchPreviewPin.longitude
+        ),
+        manual_tz_offset_minutes: detectTimezoneOffsetMinutes(
+          searchPreviewPin.latitude,
+          searchPreviewPin.longitude
+        ),
+        sub_itinerary: [],
+        notes: searchPreviewPin.displayName !== searchPreviewPin.name ? searchPreviewPin.displayName : '',
+      },
+    ].sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
+
+    const cascadedList = !isWalkDay ? applyCascadeToWaypoints(nextList) : nextList;
+    setWaypoints(cascadedList);
+
+    if (
+      autoVia &&
+      autoRecalcOnToggleRef.current &&
+      (baseRouteCoords.length >= 2 || routeCoords.length >= 2 || (form.origin_name && form.destination_name))
+    ) {
+      pushRouteSnapshot(routeCoords, waypoints, form.estimated_distance_km, form.estimated_duration_minutes);
+      recalculateRoadWithViaPoints(cascadedList, false);
+    }
     setStatusMsg({
       type: 'success',
       text: `Ponto "${searchPreviewPin.name}" adicionado à etapa!`,
@@ -762,7 +786,7 @@ export default function StageBuilder({
           arrival_time: '',
           departure_time: '',
           stop_duration_minutes: 20,
-          is_via_point: false,
+          is_via_point: true,
           tz_mode: 'auto',
           detected_tz_offset_minutes: detectTimezoneOffsetMinutes(station.latitude, station.longitude),
           manual_tz_offset_minutes: detectTimezoneOffsetMinutes(station.latitude, station.longitude),
@@ -770,7 +794,13 @@ export default function StageBuilder({
           notes: `Abastecimento planeado (~${kmPos} km desde a partida).`,
         },
       ].sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
-      return applyCascadeToWaypoints(next);
+      const cascaded = applyCascadeToWaypoints(next);
+      if (autoRecalcOnToggleRef.current && routeCoordsRef.current.length >= 2 && recalcFnRef.current) {
+        setTimeout(() => {
+          recalcFnRef.current(cascaded, true);
+        }, 0);
+      }
+      return cascaded;
     });
     setNearbyFuelStations([]);
     setFuelSearchError('');
@@ -923,14 +953,22 @@ export default function StageBuilder({
         estimated_duration_minutes: newMinutes,
       }));
 
-      setWaypoints(
-        currentWaypointsList
-          .map((w) => ({
-            ...w,
-            km_from_start: computeKmFromStart(simplified, w.latitude, w.longitude),
-          }))
-          .sort((a, b) => a.km_from_start - b.km_from_start)
-      );
+      const reorderedWps = currentWaypointsList
+        .map((w) => ({
+          ...w,
+          km_from_start: computeKmFromStart(simplified, w.latitude, w.longitude),
+        }))
+        .sort((a, b) => a.km_from_start - b.km_from_start);
+
+      const cascadedRes = recalculateStageTimeline({
+        startTimeStr: stageDepartureTime,
+        waypoints: reorderedWps,
+        totalDistanceKm: newKm,
+        totalRidingMinutes: newMinutes,
+        legDurationsMinutes: osrmLegsMins,
+        maxAutonomyKm: idealRefuelKm,
+      });
+      setWaypoints(cascadedRes.updatedWaypoints);
 
       setStatusMsg({
         type: 'success',
@@ -952,6 +990,7 @@ export default function StageBuilder({
       setRecalculatingRoute(false);
     }
   }
+  recalcFnRef.current = recalculateRoadWithViaPoints;
 
   function handleRubberBandRouteDrag(droppedLatLng) {
     const coords = routeCoordsRef.current;
@@ -1359,8 +1398,9 @@ export default function StageBuilder({
     if (isWalkDay) {
       setMapClickTarget('walk');
     }
-    setWaypoints((prev) =>
-      [
+    const autoVia = !isWalkDay && isDefaultMandatoryStopType(effectiveTool);
+    setWaypoints((prev) => {
+      const nextList = [
         ...prev,
         {
           id: newId,
@@ -1373,8 +1413,8 @@ export default function StageBuilder({
           latitude: lat,
           longitude: lng,
           km_from_start: isWalkDay ? 0 : kmFromStart,
-          arrival_time: isWalkDay ? '09:30' : effectiveTool === 'moto_parking' ? '12:00' : '',
-          departure_time: isWalkDay ? '18:30' : effectiveTool === 'moto_parking' ? '15:00' : '',
+          arrival_time: isWalkDay ? '09:30' : '',
+          departure_time: isWalkDay ? '18:30' : '',
           stop_duration_minutes: isWalkDay
             ? 480
             : effectiveTool === 'moto_parking'
@@ -1386,15 +1426,23 @@ export default function StageBuilder({
             : effectiveTool === 'viewpoint'
             ? 15
             : 0,
-          is_via_point: false,
+          is_via_point: autoVia,
           tz_mode: 'auto',
           detected_tz_offset_minutes: detectTimezoneOffsetMinutes(lat, lng),
           manual_tz_offset_minutes: detectTimezoneOffsetMinutes(lat, lng),
           sub_itinerary: [],
           notes: '',
         },
-      ].sort((a, b) => a.km_from_start - b.km_from_start)
-    );
+      ].sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
+
+      const cascadedList = !isWalkDay ? applyCascadeToWaypoints(nextList) : nextList;
+      if (autoVia && autoRecalcOnToggleRef.current && coords.length >= 2 && recalcFnRef.current) {
+        setTimeout(() => {
+          recalcFnRef.current(cascadedList, true);
+        }, 0);
+      }
+      return cascadedList;
+    });
   }
 
   function handleDetachMapWindow() {
@@ -1651,8 +1699,9 @@ export default function StageBuilder({
       if (isWalkDay) {
         setMapClickTarget('walk');
       }
-      setWaypoints((prev) =>
-        [
+      const autoVia = !isWalkDay && isDefaultMandatoryStopType(effectiveTool);
+      setWaypoints((prev) => {
+        const nextList = [
           ...prev,
           {
             id: newId,
@@ -1665,8 +1714,8 @@ export default function StageBuilder({
             latitude: e.latlng.lat,
             longitude: e.latlng.lng,
             km_from_start: isWalkDay ? 0 : kmFromStart,
-            arrival_time: isWalkDay ? '09:30' : effectiveTool === 'moto_parking' ? '12:00' : '',
-            departure_time: isWalkDay ? '18:30' : effectiveTool === 'moto_parking' ? '15:00' : '',
+            arrival_time: isWalkDay ? '09:30' : '',
+            departure_time: isWalkDay ? '18:30' : '',
             stop_duration_minutes: isWalkDay
               ? 480
               : effectiveTool === 'moto_parking'
@@ -1678,15 +1727,23 @@ export default function StageBuilder({
               : effectiveTool === 'viewpoint'
               ? 15
               : 0,
-            is_via_point: false,
+            is_via_point: autoVia,
             tz_mode: 'auto',
             detected_tz_offset_minutes: detectTimezoneOffsetMinutes(e.latlng.lat, e.latlng.lng),
             manual_tz_offset_minutes: detectTimezoneOffsetMinutes(e.latlng.lat, e.latlng.lng),
             sub_itinerary: [],
             notes: '',
           },
-        ].sort((a, b) => a.km_from_start - b.km_from_start)
-      );
+        ].sort((a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0));
+
+        const cascadedList = !isWalkDay ? applyCascadeToWaypoints(nextList) : nextList;
+        if (autoVia && autoRecalcOnToggleRef.current && coords.length >= 2 && recalcFnRef.current) {
+          setTimeout(() => {
+            recalcFnRef.current(cascadedList, true);
+          }, 0);
+        }
+        return cascadedList;
+      });
     });
 
     mapInstance.current = map;
