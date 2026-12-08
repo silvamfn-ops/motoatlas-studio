@@ -77,8 +77,7 @@ function parseDetailedWalkItineraryText(rawText) {
 
   // Remove ruído de interface do Google Maps ("Clicar para abrir o painel lateral...")
   const cleanedLines = rawText
-    .split(/?
-/)
+    .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !/clicar para abrir o painel lateral/i.test(l));
 
@@ -161,8 +160,7 @@ function parseDetailedWalkItineraryText(rawText) {
       }
 
       const fullTitle = subtitleTag ? `${rawTitle} (${subtitleTag})` : rawTitle;
-      const notesJoined = detailLines.join('
-');
+      const notesJoined = detailLines.join('\n');
       const inferredType = inferWalkStopTypeFromText(fullTitle, notesJoined);
 
       parsedStops.push({
@@ -4397,8 +4395,7 @@ export default function StageBuilder({
                               />
                             </div>
                             <textarea
-                              rows={st.notes && st.notes.includes('
-') ? 3 : 2}
+                              rows={st.notes && st.notes.includes('\n') ? 3 : 2}
                               placeholder="Descrição detalhada (chegada, detalhes da visita, dicas, partida)..."
                               value={st.notes || ''}
                               onChange={(e) => updateWalkStop(selectedWaypoint.id, st.id, { notes: e.target.value })}
