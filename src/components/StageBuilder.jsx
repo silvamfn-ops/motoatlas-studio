@@ -373,6 +373,7 @@ function parseKmlString(kmlText) {
 
 export default function StageBuilder({
   tripId,
+  tripTitle = '',
   summaryLevel = 'detailed',
   riderProfile = null,
   idealRefuelKm = 230,
@@ -443,6 +444,7 @@ export default function StageBuilder({
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadingEdit, setLoadingEdit] = useState(false);
+  const [printingStageId, setPrintingStageId] = useState(null);
   const [statusMsg, setStatusMsg] = useState(null);
 
   const [mapViewMode, setMapViewMode] = useState('all');
@@ -2581,6 +2583,573 @@ export default function StageBuilder({
     }
   }
 
+  function escapeHtmlForPrint(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function handlePrintStagePdf(stage, activeEditingWaypoints = null) {
+    if (!stage) return;
+    setPrintingStageId(stage.id || 'current');
+    setStatusMsg(null);
+    try {
+      let rawWps = Array.isArray(activeEditingWaypoints) ? activeEditingWaypoints : null;
+      if (!rawWps) {
+        if (editingStageId === stage.id && waypoints.length > 0) {
+          rawWps = waypoints;
+        } else {
+          const { data: wpsData, error: wpErr } = await supabase
+            .from('route_waypoints')
+            .select('*')
+            .eq('stage_id', stage.id)
+            .order('km_from_start', { ascending: true });
+          if (wpErr) throw wpErr;
+          rawWps = wpsData || [];
+        }
+      }
+
+      const isWalkDay =
+        stage.road_type === 'walking' ||
+        (Number(stage.estimated_distance_km) === 0 && (!Array.isArray(stage.route_geometry) || stage.route_geometry.length === 0));
+
+      const sortedWps = [...rawWps].sort(
+        (a, b) => (Number(a.km_from_start) || 0) - (Number(b.km_from_start) || 0)
+      );
+
+      // Recalcula a timeline se houver pontos mas ainda não tiverem horários/troços calculados
+      let computedWps = sortedWps;
+      let totalStopMins = 0;
+      let borderCount = 0;
+      if (!isWalkDay && sortedWps.length > 0) {
+        const startT = sortedWps[0]?.departure_time || sortedWps[0]?.arrival_time || stageDepartureTime || '08:30';
+        const timelineRes = recalculateStageTimeline({
+          startTimeStr: startT,
+          waypoints: sortedWps,
+          totalDistanceKm: Number(stage.estimated_distance_km) || 0,
+          totalRidingMinutes: Number(stage.estimated_duration_minutes) || 0,
+          routePreference: 'fastest',
+          maxAutonomyKm: idealRefuelKm || 230,
+        });
+        computedWps = timelineRes.updatedWaypoints;
+        totalStopMins = timelineRes.totalStopMinutes;
+        borderCount = timelineRes.borderCrossingsCount;
+      } else {
+        totalStopMins = sortedWps.reduce(
+          (acc, w, i) => (i === sortedWps.length - 1 ? acc : acc + (Number(w.stop_duration_minutes) || 0)),
+          0
+        );
+      }
+
+      const rideMins = Number(stage.estimated_duration_minutes) || 0;
+      const totalDayMins = rideMins + totalStopMins;
+      const firstDep = computedWps[0]?.departure_time || computedWps[0]?.arrival_time || '';
+      const lastArr = computedWps.length > 0 ? computedWps[computedWps.length - 1]?.arrival_time || '' : '';
+
+      const formattedDate = stage.stage_date
+        ? new Date(`${stage.stage_date}T00:00:00`).toLocaleDateString('pt-PT', {
+            weekday: 'long',
+            day: '2-digit',
+            month: 'long',
+            year: 'numeric',
+          })
+        : '';
+
+      const bikeSummaryHtml =
+        !isWalkDay && riderProfile && (riderProfile.modelName || riderProfile.tankLiters)
+          ? `<div class="meta-pill">🏍️ <b>${escapeHtmlForPrint(riderProfile.modelName || 'Mota')}</b>${
+              idealRefuelKm ? ` · Autonomia ideal: <b>${idealRefuelKm} km</b>` : ''
+            }</div>`
+          : '';
+
+      const narrativeHtml = (stage.editorial_narrative || '').trim()
+        ? `<div class="narrative-box">
+            <div class="section-kicker">📖 Apresentação da Etapa</div>
+            <div class="narrative-text">${escapeHtmlForPrint(stage.editorial_narrative.trim()).replace(/
+/g, '<br/>')}</div>
+          </div>`
+        : '';
+
+      const alertsHtml = (stage.traffic_zbe_alerts || '').trim()
+        ? `<div class="alert-box">
+            <strong>⚠️ Alertas de Trânsito / ZBE / Fronteira:</strong>
+            <span>${escapeHtmlForPrint(stage.traffic_zbe_alerts.trim()).replace(/
+/g, '<br/>')}</span>
+          </div>`
+        : '';
+
+      const waypointsHtml =
+        computedWps.length === 0
+          ? `<p class="empty-msg">Esta etapa ainda não tem paragens ou pontos de passagem registados.</p>`
+          : computedWps
+              .map((wp, idx) => {
+                const cat = getCategoryMeta(wp.waypoint_type);
+                const walkList = Array.isArray(wp.sub_itinerary) ? wp.sub_itinerary : [];
+                const isFuel = wp.waypoint_type === 'fuel';
+                const tzCode =
+                  resolveWaypointTimezoneOffset(wp) === 60
+                    ? 'ES +1h'
+                    : resolveWaypointTimezoneOffset(wp) === -60
+                    ? 'AZ -1h'
+                    : 'PT';
+
+                const timeWindow =
+                  wp.arrival_time && wp.departure_time && wp.arrival_time !== wp.departure_time
+                    ? `${wp.arrival_time} → ${wp.departure_time}`
+                    : wp.arrival_time || wp.departure_time || '--:--';
+
+                const walkSubHtml =
+                  walkList.length > 0
+                    ? `<div class="walk-block">
+                        <div class="walk-header">🚶 Roteiro a Pé &amp; Visitas (${walkList.length} ${
+                        walkList.length === 1 ? 'passo' : 'passos'
+                      })</div>
+                        <div class="walk-list">
+                          ${walkList
+                            .map((st, sIdx) => {
+                              const wType = WALK_STOP_TYPES[st.type] || WALK_STOP_TYPES.monument;
+                              const timeSpan = st.end_time ? `${st.time || '--:--'} – ${st.end_time}` : st.time || '--:--';
+                              const durTag =
+                                Number(st.duration_minutes) > 0 ? ` · ${st.duration_minutes} min` : '';
+                              return `<div class="walk-item">
+                                <div class="walk-item-top">
+                                  <span class="walk-num">${sIdx + 1}</span>
+                                  <span class="walk-time">${escapeHtmlForPrint(timeSpan)}${escapeHtmlForPrint(durTag)}</span>
+                                  <span class="walk-type">${wType.icon} ${escapeHtmlForPrint(wType.label)}</span>
+                                </div>
+                                <div class="walk-title">${escapeHtmlForPrint(st.title || 'Paragem a pé')}</div>
+                                ${
+                                  st.place_badge
+                                    ? `<div class="walk-badge">${escapeHtmlForPrint(st.place_badge)}</div>`
+                                    : ''
+                                }
+                                ${
+                                  st.walk_to_next_label
+                                    ? `<div class="walk-next">👣 Deslocação seguinte: ${escapeHtmlForPrint(
+                                        st.walk_to_next_label
+                                      )}</div>`
+                                    : ''
+                                }
+                                ${
+                                  st.notes
+                                    ? `<div class="walk-notes">${escapeHtmlForPrint(st.notes).replace(
+                                        /
+/g,
+                                        '<br/>'
+                                      )}</div>`
+                                    : ''
+                                }
+                              </div>`;
+                            })
+                            .join('')}
+                        </div>
+                      </div>`
+                    : '';
+
+                return `<div class="wp-card ${isFuel ? 'wp-fuel' : ''}">
+                  <div class="wp-header">
+                    <div class="wp-title-row">
+                      <span class="wp-index" style="background:${cat.color}">${idx + 1}</span>
+                      <span class="wp-icon">${cat.icon}</span>
+                      <span class="wp-name">${escapeHtmlForPrint(wp.name)}</span>
+                      <span class="wp-cat">${escapeHtmlForPrint(cat.shortLabel || cat.label)}</span>
+                    </div>
+                    <div class="wp-metrics">
+                      ${!isWalkDay ? `<span class="wp-km">km ${Number(wp.km_from_start) || 0}</span>` : ''}
+                      <span class="wp-time">🕒 ${escapeHtmlForPrint(timeWindow)}</span>
+                      ${
+                        Number(wp.stop_duration_minutes) > 0
+                          ? `<span class="wp-stop">⏸️ ${escapeHtmlForPrint(
+                              formatMinutesToHoursAndMinutes(wp.stop_duration_minutes)
+                            )}</span>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                  <div class="wp-submeta">
+                    ${
+                      wp.is_via_point && !isWalkDay
+                        ? `<span class="tag tag-blue">🛣️ Na rota</span>`
+                        : !isWalkDay
+                        ? `<span class="tag">📌 Marcador</span>`
+                        : ''
+                    }
+                    ${
+                      wp.leg_road_label && idx > 0 && !isWalkDay
+                        ? `<span class="tag">${escapeHtmlForPrint(wp.leg_road_label)} (${wp.leg_avg_speed_kmh} km/h)</span>`
+                        : ''
+                    }
+                    ${
+                      wp.border_crossed
+                        ? `<span class="tag tag-amber">🌍 Fronteira (${
+                            wp.border_delta_minutes > 0 ? '+1h' : '-1h'
+                          } · ${tzCode})</span>`
+                        : ''
+                    }
+                    ${
+                      wp.fuel_warning && !isWalkDay
+                        ? `<span class="tag tag-red">⛽ ${wp.km_since_fuel} km desde último abastecimento!</span>`
+                        : ''
+                    }
+                    <span class="tag">GPS: ${Number(wp.latitude).toFixed(5)}, ${Number(wp.longitude).toFixed(5)}</span>
+                  </div>
+                  ${
+                    (wp.notes || '').trim()
+                      ? `<div class="wp-notes">${escapeHtmlForPrint(wp.notes.trim()).replace(/
+/g, '<br/>')}</div>`
+                      : ''
+                  }
+                  ${walkSubHtml}
+                </div>`;
+              })
+              .join('');
+
+      const htmlDoc = `<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="UTF-8" />
+  <title>Roadbook — Dia ${stage.day_number}: ${escapeHtmlForPrint(stage.title)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm 14mm 16mm 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+      margin: 0;
+      padding: 0;
+      font-size: 11pt;
+      line-height: 1.45;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .print-toolbar {
+      background: #1E466E;
+      color: #fff;
+      padding: 10px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+    }
+    .print-toolbar button {
+      background: #10b981;
+      color: #fff;
+      border: none;
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    @media print {
+      .print-toolbar { display: none !important; }
+    }
+    .page-wrap { max-width: 820px; margin: 0 auto; padding: 18px 22px; }
+    @media print { .page-wrap { max-width: 100%; padding: 0; } }
+    .hero {
+      border-bottom: 2.5px solid #1E466E;
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+    }
+    .brand-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 9.5pt;
+      color: #475569;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    h1 {
+      font-size: 18pt;
+      margin: 2px 0 4px 0;
+      color: #0f172a;
+      line-height: 1.2;
+    }
+    .route-line {
+      font-size: 11pt;
+      color: #1E466E;
+      font-weight: 600;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .kpi-box {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .kpi-label { font-size: 8.5pt; color: #64748b; text-transform: uppercase; font-weight: 700; }
+    .kpi-val { font-size: 12.5pt; font-weight: 800; color: #0f172a; margin-top: 2px; }
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .meta-pill {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      color: #1e3a8a;
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 9pt;
+    }
+    .narrative-box {
+      background: #f8fafc;
+      border-left: 4px solid #1E466E;
+      padding: 10px 14px;
+      border-radius: 0 8px 8px 0;
+      margin-bottom: 14px;
+    }
+    .section-kicker {
+      font-size: 9pt;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: #1E466E;
+      margin-bottom: 4px;
+    }
+    .narrative-text { font-size: 10pt; color: #1e293b; }
+    .alert-box {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-left: 4px solid #dc2626;
+      color: #7f1d1d;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 9.5pt;
+      margin-bottom: 14px;
+    }
+    .section-title {
+      font-size: 12pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 14px 0 8px 0;
+      padding-bottom: 4px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .wp-card {
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      background: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .wp-fuel {
+      border-color: #93c5fd;
+      background: #f8fbff;
+    }
+    .wp-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .wp-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .wp-index {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      color: #fff;
+      font-size: 9pt;
+      font-weight: 800;
+    }
+    .wp-icon { font-size: 12pt; }
+    .wp-name { font-size: 11pt; font-weight: 800; color: #0f172a; }
+    .wp-cat {
+      font-size: 8.5pt;
+      background: #f1f5f9;
+      color: #334155;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .wp-metrics {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 9.5pt;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .wp-km { color: #1E466E; font-family: monospace; }
+    .wp-time { color: #047857; font-family: monospace; }
+    .wp-stop { color: #b45309; }
+    .wp-submeta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 6px;
+    }
+    .tag {
+      font-size: 8.5pt;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #f1f5f9;
+      color: #475569;
+    }
+    .tag-blue { background: #dbeafe; color: #1e40af; font-weight: 600; }
+    .tag-amber { background: #fef3c7; color: #92400e; font-weight: 600; }
+    .tag-red { background: #fee2e2; color: #991b1b; font-weight: 700; }
+    .wp-notes {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px dashed #e2e8f0;
+      font-size: 9.5pt;
+      color: #334155;
+    }
+    .walk-block {
+      margin-top: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .walk-header {
+      font-size: 9.5pt;
+      font-weight: 800;
+      color: #1E466E;
+      margin-bottom: 6px;
+    }
+    .walk-item {
+      border-left: 2.5px solid #6ba5d8;
+      padding-left: 8px;
+      margin-bottom: 7px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .walk-item:last-child { margin-bottom: 0; }
+    .walk-item-top { display: flex; align-items: center; gap: 6px; font-size: 8.5pt; }
+    .walk-num {
+      background: #1E466E;
+      color: #fff;
+      font-weight: 700;
+      border-radius: 4px;
+      padding: 0 5px;
+    }
+    .walk-time { font-family: monospace; font-weight: 700; color: #047857; }
+    .walk-type { color: #475569; font-weight: 600; }
+    .walk-title { font-size: 9.5pt; font-weight: 700; color: #0f172a; margin-top: 1px; }
+    .walk-badge { font-size: 8pt; color: #1d4ed8; }
+    .walk-next { font-size: 8.5pt; color: #0369a1; font-weight: 600; margin-top: 1px; }
+    .walk-notes { font-size: 9pt; color: #334155; margin-top: 2px; }
+    .footer-note {
+      margin-top: 16px;
+      padding-top: 8px;
+      border-top: 1px solid #cbd5e1;
+      font-size: 8.5pt;
+      color: #64748b;
+      display: flex;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+  <div class="print-toolbar">
+    <span>📄 Pré-visualização de Impressão A4 — <b>MotoAtlas Studio</b></span>
+    <button onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+  </div>
+  <div class="page-wrap">
+    <div class="hero">
+      <div class="brand-row">
+        <span>🏍️ MotoAtlas Studio · Plano do Dia</span>
+        <span>${escapeHtmlForPrint(tripTitle || 'Roteiro de Mototurismo')}${formattedDate ? ` · ${escapeHtmlForPrint(formattedDate)}` : ''}</span>
+      </div>
+      <h1>Dia ${stage.day_number} — ${escapeHtmlForPrint(stage.title)}</h1>
+      <div class="route-line">
+        ${
+          isWalkDay || stage.origin_name === stage.destination_name
+            ? `🥾 Dia a Pé / Exploração Local: ${escapeHtmlForPrint(stage.origin_name)}`
+            : `📍 ${escapeHtmlForPrint(stage.origin_name)} → ${escapeHtmlForPrint(stage.destination_name)}`
+        }
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <div class="kpi-label">${isWalkDay ? 'Modalidade' : 'Distância Etapa'}</div>
+          <div class="kpi-val">${isWalkDay ? '🥾 Dia a Pé' : `${Number(stage.estimated_distance_km) || 0} km`}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">${isWalkDay ? 'Visitas' : 'Condução'}</div>
+          <div class="kpi-val">${isWalkDay ? `${computedWps.length} locais` : formatMinutesToHoursAndMinutes(rideMins)}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Paragens &amp; Pausas</div>
+          <div class="kpi-val">${formatMinutesToHoursAndMinutes(totalStopMins)}</div>
+        </div>
+        <div class="kpi-box">
+          <div class="kpi-label">Janela Horária</div>
+          <div class="kpi-val">${
+            firstDep && lastArr
+              ? `${escapeHtmlForPrint(firstDep)} → ${escapeHtmlForPrint(lastArr)}`
+              : isWalkDay
+              ? 'Livre'
+              : formatMinutesToHoursAndMinutes(totalDayMins)
+          }</div>
+        </div>
+      </div>
+
+      <div class="meta-bar">
+        ${bikeSummaryHtml}
+        <div class="meta-pill">📍 <b>${computedWps.length}</b> pontos planeados</div>
+        ${borderCount > 0 ? `<div class="meta-pill">🌍 <b>${borderCount}</b> mudança(s) de fuso horário</div>` : ''}
+      </div>
+    </div>
+
+    ${narrativeHtml}
+    ${alertsHtml}
+
+    <div class="section-title">🗺️ Cronograma Detalhado &amp; Paragens</div>
+    ${waypointsHtml}
+
+    <div class="footer-note">
+      <span>Gerado por MotoAtlas Studio</span>
+      <span>Emitido em ${new Date().toLocaleDateString('pt-PT')}</span>
+    </div>
+  </div>
+  <script>
+    window.addEventListener('load', function () {
+      setTimeout(function () { window.print(); }, 250);
+    });
+  </script>
+</body>
+</html>`;
+
+      const printWin = window.open('', '_blank', 'width=940,height=840');
+      if (!printWin) {
+        setStatusMsg({
+          type: 'error',
+          text: 'O navegador bloqueou a janela de impressão. Permite pop-ups para este site e tenta novamente.',
+        });
+        return;
+      }
+      printWin.document.open();
+      printWin.document.write(htmlDoc);
+      printWin.document.close();
+    } catch (err) {
+      setStatusMsg({
+        type: 'error',
+        text: `Erro ao preparar o PDF da etapa: ${err.message || err}`,
+      });
+    } finally {
+      setPrintingStageId(null);
+    }
+  }
+
   async function handleEditStage(stage) {
     clearPreviewStage();
     setLoadingEdit(true);
@@ -3740,6 +4309,27 @@ export default function StageBuilder({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
                             <div className="flex items-center gap-1.5">
+                              {editingStageId && (
+                                <button
+                                  type="button"
+                                  disabled={printingStageId === editingStageId}
+                                  onClick={() =>
+                                    handlePrintStagePdf(
+                                      {
+                                        id: editingStageId,
+                                        ...form,
+                                        route_geometry: routeCoords,
+                                      },
+                                      waypoints
+                                    )
+                                  }
+                                  className="df-input px-2 py-0.5 text-[10.5px] font-semibold flex items-center gap-1"
+                                  title="Imprimir / Guardar PDF do Plano do Dia desta etapa"
+                                >
+                                  <span>{printingStageId === editingStageId ? '⏳' : '📄'}</span>
+                                  <span>PDF</span>
+                                </button>
+                              )}
                               <span className="font-semibold" style={{ color: 'var(--muted)' }}>
                                 🕒 Partida:
                               </span>
@@ -5160,6 +5750,19 @@ export default function StageBuilder({
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={printingStageId === st.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePrintStagePdf(st);
+                        }}
+                        title="Imprimir / Guardar PDF do Plano do Dia desta etapa"
+                        className="df-input px-2 py-1.5 rounded-lg font-semibold transition flex items-center gap-1 hover:opacity-90"
+                      >
+                        <span>{printingStageId === st.id ? '⏳' : '📄'}</span>
+                        <span>PDF</span>
+                      </button>
                       <button
                         type="button"
                         disabled={loadingEdit}

@@ -12,7 +12,7 @@ import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 
-const APP_VERSION = '2.8.0';
+const APP_VERSION = '2.9.0';
 
 applyMagicLinkIfPresent();
 
@@ -1520,6 +1520,7 @@ export default function App() {
           ) : activeTab === 'resumo' ? (
             <StageBuilder
               tripId={selectedTripId}
+              tripTitle={trips.find((t) => t.id === selectedTripId)?.title || ''}
               summaryLevel={summaryLevel}
               riderProfile={riderProfile}
               idealRefuelKm={idealRefuelKm}
