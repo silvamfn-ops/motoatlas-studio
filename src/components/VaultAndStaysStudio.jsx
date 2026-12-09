@@ -9,6 +9,11 @@ export default function VaultAndStaysStudio({ tripId, userId, onDataChanged }) {
   const [savingDoc, setSavingDoc] = useState(false);
   const [savingStay, setSavingStay] = useState(false);
   const [file, setFile] = useState(null);
+  const [roadbookFile, setRoadbookFile] = useState(null);
+  const [roadbookTitle, setRoadbookTitle] = useState('');
+  const [roadbookNotes, setRoadbookNotes] = useState('');
+  const [savingRoadbook, setSavingRoadbook] = useState(false);
+  const [openingRoadbook, setOpeningRoadbook] = useState(false);
 
   const [docForm, setDocForm] = useState({
     title: '',
@@ -43,6 +48,79 @@ export default function VaultAndStaysStudio({ tripId, userId, onDataChanged }) {
     setPois(pRes.data || []);
     setDocs(dRes.data || []);
     setStays(sRes.data || []);
+  }
+
+  const integralRoadbookDoc = docs.find((d) => d.doc_type === 'roadbook_pdf') || null;
+  const standardDocs = docs.filter((d) => d.doc_type !== 'roadbook_pdf');
+
+  async function handleSaveIntegralRoadbook(e) {
+    e.preventDefault();
+    if (!roadbookFile) {
+      return alert('Seleciona o ficheiro PDF do Roadbook integral da viagem.');
+    }
+    setSavingRoadbook(true);
+    try {
+      if (integralRoadbookDoc) {
+        if (integralRoadbookDoc.storage_path) {
+          await supabase.storage.from('mototour-vault').remove([integralRoadbookDoc.storage_path]);
+        }
+        await supabase.from('vault_documents').delete().eq('id', integralRoadbookDoc.id);
+      }
+
+      const safeName = `roadbook_integral_${Date.now()}_${roadbookFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const storagePath = `${userId}/${tripId}/${safeName}`;
+      const { error: upErr } = await supabase.storage
+        .from('mototour-vault')
+        .upload(storagePath, roadbookFile, { contentType: roadbookFile.type || 'application/pdf' });
+      if (upErr) throw upErr;
+
+      const finalTitle =
+        roadbookTitle.trim() || roadbookFile.name.replace(/\.pdf$/i, '') || 'Roadbook Integral da Viagem';
+
+      const { error: dbErr } = await supabase.from('vault_documents').insert([
+        {
+          trip_id: tripId,
+          poi_id: null,
+          title: finalTitle,
+          doc_type: 'roadbook_pdf',
+          storage_path: storagePath,
+          file_mime_type: roadbookFile.type || 'application/pdf',
+          qr_code_payload: null,
+          valid_date: null,
+          notes: roadbookNotes.trim() || null,
+        },
+      ]);
+      if (dbErr) throw dbErr;
+
+      setRoadbookFile(null);
+      setRoadbookTitle('');
+      setRoadbookNotes('');
+      loadData();
+      if (onDataChanged) onDataChanged();
+      alert('Roadbook Integral em PDF guardado e sincronizado com o MotoAtlas Tour!');
+    } catch (err) {
+      alert('Erro ao guardar Roadbook PDF: ' + err.message);
+    } finally {
+      setSavingRoadbook(false);
+    }
+  }
+
+  async function handleOpenIntegralRoadbook(doc) {
+    if (!doc?.storage_path) return;
+    setOpeningRoadbook(true);
+    try {
+      const { data, error } = await supabase.storage
+        .from('mototour-vault')
+        .createSignedUrl(doc.storage_path, 3600);
+      if (error) throw error;
+      if (data?.signedUrl) {
+        window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      alert('Não foi possível abrir o PDF: ' + err.message);
+    } finally {
+      setOpeningRoadbook(false);
+    }
   }
 
   async function handleSaveDocument(e) {
@@ -128,7 +206,124 @@ export default function VaultAndStaysStudio({ tripId, userId, onDataChanged }) {
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+    <div className="space-y-5">
+      {/* Cartão de Destaque: Versão Integral do Roadbook em PDF */}
+      <div
+        className="df-card p-5 space-y-4"
+        style={{ borderLeft: '4px solid var(--gold)' }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--line)' }}>
+          <div>
+            <div className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--gold)' }}>
+              📘 Documento Oficial da Viagem · Sincronizado com MotoAtlas Tour
+            </div>
+            <h2 className="text-lg font-bold m-0 mt-0.5">Roadbook Integral em PDF</h2>
+            <p className="text-xs mt-0.5 m-0" style={{ color: 'var(--muted)' }}>
+              Guarda aqui a versão completa paginada do roteiro em PDF para toda a comitiva consultar e descarregar no telemóvel.
+            </p>
+          </div>
+          {integralRoadbookDoc && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={openingRoadbook}
+                onClick={() => handleOpenIntegralRoadbook(integralRoadbookDoc)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white shadow"
+                style={{ background: '#059669' }}
+              >
+                {openingRoadbook ? '⏳ A abrir...' : '📄 Abrir / Descarregar PDF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteDoc(integralRoadbookDoc)}
+                className="df-input px-3 py-2 rounded-xl text-xs font-bold"
+                style={{ color: 'var(--red)' }}
+                title="Remover Roadbook Integral"
+              >
+                🗑️
+              </button>
+            </div>
+          )}
+        </div>
+
+        {integralRoadbookDoc && (
+          <div
+            className="df-input p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+            style={{ borderColor: 'var(--gold)' }}
+          >
+            <div className="space-y-0.5">
+              <div className="font-bold text-sm">📘 {integralRoadbookDoc.title}</div>
+              <div className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                Carregado em{' '}
+                {new Date(integralRoadbookDoc.created_at).toLocaleString('pt-PT', {
+                  day: '2-digit',
+                  month: '2-digit',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+                {integralRoadbookDoc.notes ? ` · ${integralRoadbookDoc.notes}` : ''}
+              </div>
+            </div>
+            <span
+              className="px-2.5 py-1 rounded-full text-[11px] font-bold"
+              style={{ background: 'var(--gold-soft)', color: 'var(--gold)' }}
+            >
+              ✓ Disponível na Comitiva
+            </span>
+          </div>
+        )}
+
+        <form onSubmit={handleSaveIntegralRoadbook} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+          <input
+            placeholder={
+              integralRoadbookDoc
+                ? 'Novo título para substituir versão (ex.: Roadbook v2 Final)'
+                : 'Título do Roadbook (ex.: Roadbook Integral Zafra 2027)'
+            }
+            value={roadbookTitle}
+            onChange={(e) => setRoadbookTitle(e.target.value)}
+            className="df-input md:col-span-4 px-3 py-2.5 text-xs"
+          />
+          <input
+            placeholder="Nota de versão / observações (opcional)"
+            value={roadbookNotes}
+            onChange={(e) => setRoadbookNotes(e.target.value)}
+            className="df-input md:col-span-3 px-3 py-2.5 text-xs"
+          />
+          <div className="df-input md:col-span-3 flex items-center justify-between gap-2 px-3 py-2">
+            <span className="text-xs truncate" style={{ color: 'var(--muted)' }}>
+              {roadbookFile ? roadbookFile.name : 'Selecionar ficheiro .PDF'}
+            </span>
+            <label
+              className="cursor-pointer px-2.5 py-1 rounded-lg text-xs font-semibold text-white shrink-0"
+              style={{ background: 'var(--accent)' }}
+            >
+              PDF
+              <input
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={(e) => setRoadbookFile(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+            </label>
+          </div>
+          <button
+            type="submit"
+            disabled={savingRoadbook || !roadbookFile}
+            className="md:col-span-2 py-2.5 px-3 rounded-xl text-xs font-bold text-white shadow transition disabled:opacity-50"
+            style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
+          >
+            {savingRoadbook
+              ? '⏳ A enviar...'
+              : integralRoadbookDoc
+              ? '🔄 Substituir PDF'
+              : '💾 Guardar PDF'}
+          </button>
+        </form>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
       <div className="df-card p-5 space-y-4">
         <div className="border-b pb-3" style={{ borderColor: 'var(--line)' }}>
           <h2 className="text-lg font-bold m-0">🎟️ Cofre de Bilhetes &amp; Documentos</h2>
@@ -209,7 +404,7 @@ export default function VaultAndStaysStudio({ tripId, userId, onDataChanged }) {
         </form>
 
         <div className="space-y-2 pt-3 border-t max-h-60 overflow-y-auto" style={{ borderColor: 'var(--line)' }}>
-          {docs.map((d) => (
+          {standardDocs.map((d) => (
             <div key={d.id} className="df-input p-3 flex justify-between items-center text-xs">
               <div>
                 <div className="font-semibold">{d.title}</div>
@@ -323,6 +518,7 @@ export default function VaultAndStaysStudio({ tripId, userId, onDataChanged }) {
             </div>
           ))}
         </div>
+      </div>
       </div>
     </div>
   );

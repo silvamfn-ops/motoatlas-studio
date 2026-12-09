@@ -12,7 +12,7 @@ import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 
-const APP_VERSION = '2.10.0';
+const APP_VERSION = '2.11.0';
 
 applyMagicLinkIfPresent();
 
@@ -161,6 +161,7 @@ export default function App() {
     docsCount: 0,
     staysCount: 0,
   });
+  const [integralRoadbookDoc, setIntegralRoadbookDoc] = useState(null);
 
   const [activeTab, setActiveTab] = useState('resumo');
   const [copiedLink, setCopiedLink] = useState(false);
@@ -307,12 +308,20 @@ export default function App() {
   }
 
   async function loadTripStats(tripId) {
-    const [stRes, poiRes, docRes, stayRes] = await Promise.all([
+    const [stRes, poiRes, docRes, stayRes, rbRes] = await Promise.all([
       supabase.from('stages').select('estimated_distance_km, estimated_duration_minutes').eq('trip_id', tripId),
       supabase.from('pois').select('id', { count: 'exact', head: true }).eq('trip_id', tripId),
       supabase.from('vault_documents').select('id', { count: 'exact', head: true }).eq('trip_id', tripId),
       supabase.from('accommodations').select('id', { count: 'exact', head: true }).eq('trip_id', tripId),
+      supabase
+        .from('vault_documents')
+        .select('*')
+        .eq('trip_id', tripId)
+        .eq('doc_type', 'roadbook_pdf')
+        .order('created_at', { ascending: false })
+        .limit(1),
     ]);
+    setIntegralRoadbookDoc((rbRes.data && rbRes.data[0]) || null);
     const stages = stRes.data || [];
     const totalKm = stages.reduce((acc, s) => acc + (Number(s.estimated_distance_km) || 0), 0);
     const totalMinutes = stages.reduce((acc, s) => acc + (Number(s.estimated_duration_minutes) || 0), 0);
@@ -1124,6 +1133,39 @@ export default function App() {
                     <span>📖</span>
                     <span>
                       {selectedTrip.intro_narrative ? 'Intro Viagem ✎' : '+ Intro Viagem'}
+                    </span>
+                  </button>
+                )}
+                {selectedTrip && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (integralRoadbookDoc?.storage_path && supabase) {
+                        const { data } = await supabase.storage
+                          .from('mototour-vault')
+                          .createSignedUrl(integralRoadbookDoc.storage_path, 3600);
+                        if (data?.signedUrl) {
+                          window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+                          return;
+                        }
+                      }
+                      setActiveTab('cofre');
+                    }}
+                    title={
+                      integralRoadbookDoc
+                        ? `Abrir Roadbook Integral PDF: ${integralRoadbookDoc.title}`
+                        : 'Anexar versão integral do Roadbook em PDF na viagem'
+                    }
+                    className="df-input px-2.5 h-8 flex items-center gap-1.5 text-xs font-semibold transition hover:opacity-90"
+                    style={
+                      integralRoadbookDoc
+                        ? { borderColor: 'var(--gold)', color: 'var(--gold)' }
+                        : undefined
+                    }
+                  >
+                    <span>📘</span>
+                    <span>
+                      {integralRoadbookDoc ? 'Roadbook PDF ✓' : '+ Roadbook PDF'}
                     </span>
                   </button>
                 )}

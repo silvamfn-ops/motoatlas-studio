@@ -1,4 +1,4 @@
-# MotoAtlas Studio (v2.10.0)
+# MotoAtlas Studio (v2.11.0)
 
 Aplicação web progressiva (PWA) para planeamento detalhado de viagens e expedições de mota: etapas GPX/KML/KMZ, recálculo rodoviário OSRM, sub-roteiros a pé, cronograma com deteção automática de fuso horário transfronteiriço, fichas culturais assistidas por IA, cofre digital de bilhetes e gestão de comitiva.
 
@@ -46,3 +46,7 @@ Aplicação web progressiva (PWA) para planeamento detalhado de viagens e expedi
 ├── package.json                   # Dependências (React, Vite, Leaflet, JSZip, Supabase)
 └── vite.config.js                 # Configuração Vite com caminhos relativos
 ```
+
+## Novidades da v2.11.0
+
+- **Roadbook Integral em PDF dentro da Viagem:** Cartão dedicado no topo do separador **Cofre & Alojamentos** (e atalho direto **`📘 Roadbook PDF`** no cabeçalho da viagem) para carregar, substituir e abrir a versão integral paginada do roteiro em PDF (`doc_type = 'roadbook_pdf'`), sincronizado automaticamente com o **MotoAtlas Tour**.
