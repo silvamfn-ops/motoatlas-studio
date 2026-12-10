@@ -11,8 +11,9 @@ import StageBuilder from './components/StageBuilder';
 import CulturalStudio from './components/CulturalStudio';
 import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
+import BudgetStudio from './components/BudgetStudio';
 
-const APP_VERSION = '2.11.0';
+const APP_VERSION = '2.12.0';
 
 applyMagicLinkIfPresent();
 
@@ -458,6 +459,8 @@ export default function App() {
         supabase.from('vault_documents').delete().eq('trip_id', current.id),
         supabase.from('accommodations').delete().eq('trip_id', current.id),
         supabase.from('trip_travelers').delete().eq('trip_id', current.id),
+        supabase.from('trip_budget_items').delete().eq('trip_id', current.id),
+        supabase.from('trip_budget_settings').delete().eq('trip_id', current.id),
       ]);
 
       const { error } = await supabase.from('trips').delete().eq('id', current.id);
@@ -758,6 +761,7 @@ export default function App() {
     { id: 'resumo', icon: '🗺️', label: 'Etapas & Mapa', shortLabel: 'Etapas', hint: 'Traçado GPX/KMZ, paragens e roteiros a pé', mobilePrimary: true },
     { id: 'cultural', icon: '🏛️', label: 'Fichas IA', shortLabel: 'Cultura', hint: 'Monumentos e pontos de interesse', mobilePrimary: true },
     { id: 'vault', icon: '🎟️', label: 'Cofre & Hotéis', shortLabel: 'Cofre', hint: 'Bilhetes, QR e alojamentos', mobilePrimary: true },
+    { id: 'orcamento', icon: '💶', label: 'Orçamento', shortLabel: 'Orçamento', hint: 'Combustível, estadias e custos por mota/grupo', mobilePrimary: false },
     { id: 'comitiva', icon: '👥', label: 'Comitiva & Convites', shortLabel: 'Comitiva', hint: 'Viajantes, motas, SOS e convites Road/Tour', mobilePrimary: false },
     { id: 'dados', icon: '⚙️', label: 'Dados & Sync', shortLabel: 'Dados', hint: 'Tema, disposição e sincronização', mobilePrimary: false },
   ];
@@ -909,7 +913,7 @@ export default function App() {
           onClick={() => setMobileMoreOpen(!mobileMoreOpen)}
           className="flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-bold transition"
           style={
-            mobileMoreOpen || activeTab === 'comitiva' || activeTab === 'dados'
+            mobileMoreOpen || activeTab === 'orcamento' || activeTab === 'comitiva' || activeTab === 'dados'
               ? { background: 'var(--surface-hover)', color: 'var(--accent)' }
               : { color: 'var(--muted)' }
           }
@@ -1574,6 +1578,13 @@ export default function App() {
             <CulturalStudio
               tripId={selectedTripId}
               tripTitle={selectedTrip?.title || ''}
+              onDataChanged={() => loadTripStats(selectedTripId)}
+            />
+          ) : activeTab === 'orcamento' ? (
+            <BudgetStudio
+              tripId={selectedTripId}
+              tripTitle={selectedTrip?.title || ''}
+              riderProfile={riderProfile}
               onDataChanged={() => loadTripStats(selectedTripId)}
             />
           ) : activeTab === 'comitiva' ? (

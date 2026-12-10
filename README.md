@@ -1,4 +1,4 @@
-# MotoAtlas Studio (v2.11.0)
+# MotoAtlas Studio (v2.12.0)
 
 Aplicação web progressiva (PWA) para planeamento detalhado de viagens e expedições de mota: etapas GPX/KML/KMZ, recálculo rodoviário OSRM, sub-roteiros a pé, cronograma com deteção automática de fuso horário transfronteiriço, fichas culturais assistidas por IA, cofre digital de bilhetes e gestão de comitiva.
 
@@ -33,6 +33,7 @@ Aplicação web progressiva (PWA) para planeamento detalhado de viagens e expedi
 │   │   ├── StageBuilder.jsx               # Mapas Leaflet, GPX/KMZ, OSRM, cronograma e sub-roteiros a pé
 │   │   ├── CulturalStudio.jsx             # Fichas culturais e integração IA
 │   │   ├── VaultAndStaysStudio.jsx        # Cofre de documentos/QR e alojamentos
+│   │   ├── BudgetStudio.jsx               # Orçamento da viagem, combustível e rateio
 │   │   └── TravelersAndAccessStudio.jsx   # Comitiva, PIN de privacidade e convites Road/Tour
 │   ├── lib/supabase.js            # Cliente Supabase e Magic Setup Links
 │   ├── utils/timelineUtils.js     # Cálculos de horários, autonomia e fronteiras PT/ES/Açores
@@ -46,6 +47,10 @@ Aplicação web progressiva (PWA) para planeamento detalhado de viagens e expedi
 ├── package.json                   # Dependências (React, Vite, Leaflet, JSZip, Supabase)
 └── vite.config.js                 # Configuração Vite com caminhos relativos
 ```
+
+## Novidades da v2.12.0
+
+- **Orçamento da Viagem (`BudgetStudio.jsx`):** Novo separador dedicado ao planeamento financeiro da expedição com cálculo automático de combustível por etapa (usando a distância da rota, consumo médio e margem extra), importação automática dos custos dos hotéis registados, geração rápida de alimentação diária, divisão entre custos por mota, por pessoa ou partilhados pelo grupo, e cálculo em simultâneo para condutor solo, casal (com pendura) e total global.
 
 ## Novidades da v2.11.0
 
