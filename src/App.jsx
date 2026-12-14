@@ -13,7 +13,7 @@ import VaultAndStaysStudio from './components/VaultAndStaysStudio';
 import TravelersAndAccessStudio from './components/TravelersAndAccessStudio';
 import BudgetStudio from './components/BudgetStudio';
 
-const APP_VERSION = '2.12.0';
+const APP_VERSION = '2.14.0';
 
 applyMagicLinkIfPresent();
 
@@ -67,44 +67,107 @@ export default function App() {
   const [tripIntroInput, setTripIntroInput] = useState('');
   const [savingTripIntro, setSavingTripIntro] = useState(false);
 
-  // Perfil do Gestor da Viagem & Garagem da Mota (persistido localmente e sincronizado nos metadados da conta/viagem)
-  const [riderProfile, setRiderProfile] = useState(() => {
+  // Garagem Multi-Mota do Organizador & Associação à Viagem (persistido localmente e sincronizado nos metadados da conta)
+  const calcBikeMetrics = (b) => {
+    const tank = Number(b?.tankCapacityLiters) || 20;
+    const cons = Number(b?.avgConsumptionL100) || 5.2;
+    const res = Number(b?.reserveKm) || 0;
+    const margin = Number(b?.safetyMarginKm) || 0;
+    const totalRangeKm = cons > 0 ? Math.round((tank / cons) * 100) : 300;
+    const idealRefuelKm = Math.max(60, totalRangeKm - res - margin);
+    return { totalRangeKm, idealRefuelKm };
+  };
+
+  const [garageState, setGarageState] = useState(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem('ma_rider_garage_v1') || 'null');
-      if (saved && typeof saved === 'object') {
+      const savedV2 = JSON.parse(localStorage.getItem('ma_rider_garage_v2') || 'null');
+      if (savedV2 && Array.isArray(savedV2.bikes) && savedV2.bikes.length > 0) {
         return {
-          riderName: saved.riderName || '',
-          bikeBrand: saved.bikeBrand || '',
-          bikeModel: saved.bikeModel || '',
-          tankCapacityLiters: Number(saved.tankCapacityLiters) || 20,
-          avgConsumptionL100: Number(saved.avgConsumptionL100) || 5.2,
-          reserveKm: Number(saved.reserveKm) || 55,
-          safetyMarginKm: Number(saved.safetyMarginKm) || 20,
+          riderName: savedV2.riderName || '',
+          bikes: savedV2.bikes,
+          defaultBikeId: savedV2.defaultBikeId || savedV2.bikes[0].id,
+          tripBikeMap: savedV2.tripBikeMap || {},
+        };
+      }
+      // Migração automática da garagem v1 (mota única)
+      const savedV1 = JSON.parse(localStorage.getItem('ma_rider_garage_v1') || 'null');
+      if (savedV1 && typeof savedV1 === 'object') {
+        const migratedBike = {
+          id: 'bike-default-1',
+          bikeBrand: savedV1.bikeBrand || '',
+          bikeModel: savedV1.bikeModel || '',
+          plate: '',
+          tankCapacityLiters: Number(savedV1.tankCapacityLiters) || 20,
+          avgConsumptionL100: Number(savedV1.avgConsumptionL100) || 5.2,
+          reserveKm: Number(savedV1.reserveKm) || 55,
+          safetyMarginKm: Number(savedV1.safetyMarginKm) || 20,
+        };
+        return {
+          riderName: savedV1.riderName || '',
+          bikes: [migratedBike],
+          defaultBikeId: migratedBike.id,
+          tripBikeMap: {},
         };
       }
     } catch (e) {}
-    return {
-      riderName: '',
+    const initialBike = {
+      id: 'bike-default-1',
       bikeBrand: '',
       bikeModel: '',
+      plate: '',
       tankCapacityLiters: 20,
       avgConsumptionL100: 5.2,
       reserveKm: 55,
       safetyMarginKm: 20,
     };
+    return {
+      riderName: '',
+      bikes: [initialBike],
+      defaultBikeId: initialBike.id,
+      tripBikeMap: {},
+    };
   });
 
-  const totalBikeRangeKm =
-    riderProfile.avgConsumptionL100 > 0
-      ? Math.round((riderProfile.tankCapacityLiters / riderProfile.avgConsumptionL100) * 100)
-      : 300;
-  const idealRefuelKm = Math.max(
-    60,
-    totalBikeRangeKm - (Number(riderProfile.reserveKm) || 0) - (Number(riderProfile.safetyMarginKm) || 0)
-  );
+  const [editingBikeId, setEditingBikeId] = useState(() => garageState.bikes[0]?.id || 'bike-default-1');
+
+  const activeTripBike = (() => {
+    const mappedId = selectedTripId ? garageState.tripBikeMap?.[selectedTripId] : null;
+    return (
+      garageState.bikes.find((b) => b.id === mappedId) ||
+      garageState.bikes.find((b) => b.id === garageState.defaultBikeId) ||
+      garageState.bikes[0] || {
+        id: 'bike-default-1',
+        bikeBrand: '',
+        bikeModel: '',
+        plate: '',
+        tankCapacityLiters: 20,
+        avgConsumptionL100: 5.2,
+        reserveKm: 55,
+        safetyMarginKm: 20,
+      }
+    );
+  })();
+
+  const { totalRangeKm: totalBikeRangeKm, idealRefuelKm } = calcBikeMetrics(activeTripBike);
+
+  // Objeto compatível com StageBuilder, BudgetStudio e impressões de roteiro
+  const riderProfile = {
+    riderName: garageState.riderName || '',
+    bikeId: activeTripBike.id,
+    bikeBrand: activeTripBike.bikeBrand || '',
+    bikeModel: activeTripBike.bikeModel || '',
+    modelName: `${activeTripBike.bikeBrand || ''} ${activeTripBike.bikeModel || ''}`.trim(),
+    plate: activeTripBike.plate || '',
+    tankCapacityLiters: Number(activeTripBike.tankCapacityLiters) || 20,
+    tankLiters: Number(activeTripBike.tankCapacityLiters) || 20,
+    avgConsumptionL100: Number(activeTripBike.avgConsumptionL100) || 5.2,
+    reserveKm: Number(activeTripBike.reserveKm) || 55,
+    safetyMarginKm: Number(activeTripBike.safetyMarginKm) || 20,
+  };
 
   useEffect(() => {
     try {
+      localStorage.setItem('ma_rider_garage_v2', JSON.stringify(garageState));
       localStorage.setItem(
         'ma_rider_garage_v1',
         JSON.stringify({
@@ -114,33 +177,114 @@ export default function App() {
         })
       );
     } catch (e) {}
-  }, [riderProfile, totalBikeRangeKm, idealRefuelKm]);
+  }, [garageState, totalBikeRangeKm, idealRefuelKm]);
 
-  // Carregar perfil do gestor a partir dos metadados do utilizador Supabase (se existir)
+  // Carregar garagem do organizador a partir dos metadados do utilizador Supabase (se existir)
   useEffect(() => {
+    const metaGarage = session?.user?.user_metadata?.motoatlas_garage_v2;
+    if (metaGarage && Array.isArray(metaGarage.bikes) && metaGarage.bikes.length > 0) {
+      setGarageState((prev) => ({
+        ...prev,
+        ...metaGarage,
+      }));
+      setEditingBikeId((prevId) =>
+        metaGarage.bikes.some((b) => b.id === prevId) ? prevId : metaGarage.bikes[0].id
+      );
+      return;
+    }
     const metaProfile = session?.user?.user_metadata?.motoatlas_rider_profile;
     if (metaProfile && typeof metaProfile === 'object') {
-      setRiderProfile((prev) => ({
-        ...prev,
-        ...metaProfile,
-      }));
+      setGarageState((prev) => {
+        const first = prev.bikes[0] || { id: 'bike-default-1' };
+        const updatedFirst = {
+          ...first,
+          bikeBrand: metaProfile.bikeBrand ?? first.bikeBrand,
+          bikeModel: metaProfile.bikeModel ?? first.bikeModel,
+          tankCapacityLiters: Number(metaProfile.tankCapacityLiters) || first.tankCapacityLiters || 20,
+          avgConsumptionL100: Number(metaProfile.avgConsumptionL100) || first.avgConsumptionL100 || 5.2,
+          reserveKm: Number(metaProfile.reserveKm) || first.reserveKm || 55,
+          safetyMarginKm: Number(metaProfile.safetyMarginKm) || first.safetyMarginKm || 20,
+        };
+        return {
+          ...prev,
+          riderName: metaProfile.riderName || prev.riderName,
+          bikes: [updatedFirst, ...prev.bikes.slice(1)],
+        };
+      });
     }
   }, [session?.user?.id]);
+
+  function handleAddBikeToGarage() {
+    const newId = `bike-${Date.now()}`;
+    const newBike = {
+      id: newId,
+      bikeBrand: '',
+      bikeModel: '',
+      plate: '',
+      tankCapacityLiters: 20,
+      avgConsumptionL100: 5.2,
+      reserveKm: 50,
+      safetyMarginKm: 20,
+    };
+    setGarageState((prev) => ({
+      ...prev,
+      bikes: [...prev.bikes, newBike],
+    }));
+    setEditingBikeId(newId);
+  }
+
+  function handleUpdateGarageBike(bikeId, patch) {
+    setGarageState((prev) => ({
+      ...prev,
+      bikes: prev.bikes.map((b) => (b.id === bikeId ? { ...b, ...patch } : b)),
+    }));
+  }
+
+  function handleRemoveBikeFromGarage(bikeId) {
+    if (garageState.bikes.length <= 1) {
+      return alert('A garagem tem de manter pelo menos uma mota configurada.');
+    }
+    if (!confirm('Remover esta mota da tua garagem?')) return;
+    setGarageState((prev) => {
+      const remaining = prev.bikes.filter((b) => b.id !== bikeId);
+      const nextDefault = prev.defaultBikeId === bikeId ? remaining[0].id : prev.defaultBikeId;
+      const nextMap = { ...(prev.tripBikeMap || {}) };
+      Object.keys(nextMap).forEach((tId) => {
+        if (nextMap[tId] === bikeId) delete nextMap[tId];
+      });
+      if (editingBikeId === bikeId) setEditingBikeId(remaining[0].id);
+      return {
+        ...prev,
+        bikes: remaining,
+        defaultBikeId: nextDefault,
+        tripBikeMap: nextMap,
+      };
+    });
+  }
+
+  function handleAssignBikeToCurrentTrip(bikeId) {
+    if (!selectedTripId) return;
+    setGarageState((prev) => ({
+      ...prev,
+      tripBikeMap: {
+        ...(prev.tripBikeMap || {}),
+        [selectedTripId]: bikeId,
+      },
+    }));
+    const chosen = garageState.bikes.find((b) => b.id === bikeId);
+    const { idealRefuelKm: nextRefuel } = calcBikeMetrics(chosen);
+    const label = `${chosen?.bikeBrand || ''} ${chosen?.bikeModel || ''}`.trim() || 'Mota selecionada';
+    showToast(`Mota "${label}" associada a esta viagem (abastecimento ideal: ${nextRefuel} km).`);
+  }
 
   async function handleSaveRiderProfileToCloud(e) {
     e.preventDefault();
     try {
-      localStorage.setItem(
-        'ma_rider_garage_v1',
-        JSON.stringify({
-          ...riderProfile,
-          totalBikeRangeKm,
-          idealRefuelKm,
-        })
-      );
+      localStorage.setItem('ma_rider_garage_v2', JSON.stringify(garageState));
       if (supabase && session?.user) {
         await supabase.auth.updateUser({
           data: {
+            motoatlas_garage_v2: garageState,
             motoatlas_rider_profile: {
               ...riderProfile,
               totalBikeRangeKm,
@@ -149,7 +293,7 @@ export default function App() {
           },
         });
       }
-      showToast(`Garagem guardada! Limite ideal de abastecimento: ${idealRefuelKm} km.`);
+      showToast(`Garagem guardada! Mota da viagem atual: abastecer até aos ${idealRefuelKm} km.`);
     } catch (err) {
       showToast(`Guardado localmente! Limite ideal: ${idealRefuelKm} km.`);
     }
@@ -763,7 +907,7 @@ export default function App() {
     { id: 'vault', icon: '🎟️', label: 'Cofre & Hotéis', shortLabel: 'Cofre', hint: 'Bilhetes, QR e alojamentos', mobilePrimary: true },
     { id: 'orcamento', icon: '💶', label: 'Orçamento', shortLabel: 'Orçamento', hint: 'Combustível, estadias e custos por mota/grupo', mobilePrimary: false },
     { id: 'comitiva', icon: '👥', label: 'Comitiva & Convites', shortLabel: 'Comitiva', hint: 'Viajantes, motas, SOS e convites Road/Tour', mobilePrimary: false },
-    { id: 'dados', icon: '⚙️', label: 'Dados & Sync', shortLabel: 'Dados', hint: 'Tema, disposição e sincronização', mobilePrimary: false },
+    { id: 'dados', icon: '⚙️', label: 'Dados & Garagem', shortLabel: 'Garagem', hint: 'Garagem de motas, tema e sincronização', mobilePrimary: false },
   ];
 
   const isVerticalNav = navOrientation === 'vertical';
@@ -1028,36 +1172,22 @@ export default function App() {
         )}
 
         <main className={`${isFullscreen || isVerticalNav ? 'max-w-full px-5' : 'max-w-7xl px-5'} w-full mx-auto py-4 space-y-4 flex-1 min-w-0`}>
-          {/* Barra de Contexto da Viagem + Controlo Segmentado Básico / Detalhado (DuoFin 2) */}
+          {/* Barra de Contexto da Viagem + Controlo Segmentado Básico / Detalhado */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <b className="text-base sm:text-lg truncate">
                   {selectedTrip ? selectedTrip.title : 'Nenhuma viagem selecionada'}
                 </b>
                 {selectedTrip && (
-                  <span className="df-pill">🏍️ Planeamento</span>
+                  <span className="text-xs font-medium" style={{ color: 'var(--muted)' }}>
+                    • {tripStats.stagesCount} etapas • {tripStats.totalKm} km ({totalHours}h {remMins}m)
+                  </span>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('dados')}
-                  title="Configurar dados do gestor da viagem, mota, consumo e autonomia ideal para alertas de abastecimento"
-                  className="df-pill cursor-pointer hover:opacity-85 transition"
-                  style={{ borderColor: 'rgba(107, 165, 216, 0.45)', color: 'var(--accent-bright)' }}
-                >
-                  ⛽ {riderProfile.bikeBrand || riderProfile.bikeModel
-                    ? `${riderProfile.bikeBrand} ${riderProfile.bikeModel}`.trim()
-                    : 'Configurar Mota'} · {idealRefuelKm} km
-                </button>
               </div>
-              {selectedTrip && summaryLevel === 'detailed' && (
-                <div className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
-                  {tripStats.stagesCount} etapas • {tripStats.totalKm} km acumulados ({totalHours}h {remMins}m estimados)
-                  {selectedTrip.tagline && (
-                    <span className="italic ml-2" style={{ color: 'var(--accent-bright)' }}>
-                      — “{selectedTrip.tagline}”
-                    </span>
-                  )}
+              {selectedTrip && summaryLevel === 'detailed' && selectedTrip.tagline && (
+                <div className="text-xs italic mt-0.5 truncate" style={{ color: 'var(--accent-bright)' }}>
+                  “{selectedTrip.tagline}”
                 </div>
               )}
             </div>
@@ -1327,142 +1457,296 @@ export default function App() {
 
           {activeTab === 'dados' ? (
             <div className="space-y-4">
-              {/* Perfil do Gestor da Viagem & Garagem da Mota */}
+              {/* Garagem do Organizador (Multi-Mota) & Associação à Viagem */}
               <form onSubmit={handleSaveRiderProfileToCloud} className="df-card p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-base font-bold m-0 flex items-center gap-2">
                       <span>🏍️</span>
-                      <span>Gestor da Viagem &amp; Garagem da Mota</span>
+                      <span>A Minha Garagem &amp; Mota do Organizador</span>
                     </h2>
                     <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--muted)' }}>
-                      Define a tua mota, consumo médio e reserva para receberes alertas automáticos de abastecimento e sugestão de postos nas etapas.
+                      Gere as tuas motas e associa apenas uma à viagem atual. A autonomia dessa mota determina os alertas de abastecimento e cálculos de combustível das etapas.
                     </p>
                   </div>
-                  <span
-                    className="px-3 py-1 rounded-full text-xs font-bold border"
-                    style={{
-                      background: 'rgba(16, 185, 129, 0.12)',
-                      borderColor: 'var(--good)',
-                      color: 'var(--good)',
-                    }}
+                  <button
+                    type="button"
+                    onClick={handleAddBikeToGarage}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-white shadow-sm transition hover:opacity-90"
+                    style={{ background: 'linear-gradient(135deg, #11253c, #1e4466)' }}
                   >
-                    ⛽ Abastecer até aos {idealRefuelKm} km (Total: {totalBikeRangeKm} km)
-                  </span>
+                    + Adicionar Mota à Garagem
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* Identificação do Organizador + Associação Rápida à Viagem Atual */}
+                <div
+                  className="p-3.5 rounded-xl border grid grid-cols-1 md:grid-cols-2 gap-3 items-end"
+                  style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
+                >
                   <div>
-                    <label className="block text-xs font-semibold mb-1">Nome do Gestor / Road Captain</label>
+                    <label className="block text-xs font-semibold mb-1">Nome do Organizador / Road Captain</label>
                     <input
                       type="text"
                       placeholder="Ex.: António Silva"
-                      value={riderProfile.riderName}
-                      onChange={(e) => setRiderProfile({ ...riderProfile, riderName: e.target.value })}
+                      value={garageState.riderName}
+                      onChange={(e) => setGarageState({ ...garageState, riderName: e.target.value })}
                       className="df-input w-full px-3 py-2 text-xs"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold mb-1">Marca da Mota</label>
-                    <input
-                      type="text"
-                      placeholder="Ex.: BMW, Honda, Yamaha, Triumph..."
-                      value={riderProfile.bikeBrand}
-                      onChange={(e) => setRiderProfile({ ...riderProfile, bikeBrand: e.target.value })}
-                      className="df-input w-full px-3 py-2 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Modelo / Cilindrada</label>
-                    <input
-                      type="text"
-                      placeholder="Ex.: R 1250 GS Adventure / Africa Twin"
-                      value={riderProfile.bikeModel}
-                      onChange={(e) => setRiderProfile({ ...riderProfile, bikeModel: e.target.value })}
-                      className="df-input w-full px-3 py-2 text-xs"
-                    />
+                    <label className="block text-xs font-semibold mb-1">
+                      Mota do Organizador na viagem: <span style={{ color: 'var(--accent-bright)' }}>{selectedTrip ? selectedTrip.title : 'Nenhuma viagem'}</span>
+                    </label>
+                    <select
+                      disabled={!selectedTripId}
+                      value={activeTripBike.id}
+                      onChange={(e) => handleAssignBikeToCurrentTrip(e.target.value)}
+                      className="df-input w-full px-3 py-2 text-xs font-semibold"
+                    >
+                      {garageState.bikes.map((b, idx) => {
+                        const m = calcBikeMetrics(b);
+                        const label = `${b.bikeBrand || ''} ${b.bikeModel || ''}`.trim() || `Mota #${idx + 1}`;
+                        return (
+                          <option key={b.id} value={b.id}>
+                            🏍️ {label}{b.plate ? ` (${b.plate})` : ''} — Abastecer até {m.idealRefuelKm} km (Total {m.totalRangeKm} km)
+                          </option>
+                        );
+                      })}
+                    </select>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Capacidade Depósito (L)</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="5"
-                      max="60"
-                      value={riderProfile.tankCapacityLiters}
-                      onChange={(e) =>
-                        setRiderProfile({ ...riderProfile, tankCapacityLiters: parseFloat(e.target.value) || 0 })
-                      }
-                      className="df-input w-full px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Consumo Médio (L/100 km)</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min="1.5"
-                      max="20"
-                      value={riderProfile.avgConsumptionL100}
-                      onChange={(e) =>
-                        setRiderProfile({ ...riderProfile, avgConsumptionL100: parseFloat(e.target.value) || 0 })
-                      }
-                      className="df-input w-full px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Km Possíveis na Reserva</label>
-                    <input
-                      type="number"
-                      step="5"
-                      min="0"
-                      max="200"
-                      value={riderProfile.reserveKm}
-                      onChange={(e) =>
-                        setRiderProfile({ ...riderProfile, reserveKm: parseInt(e.target.value, 10) || 0 })
-                      }
-                      className="df-input w-full px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1">Margem Extra Segurança (km)</label>
-                    <input
-                      type="number"
-                      step="5"
-                      min="0"
-                      max="150"
-                      value={riderProfile.safetyMarginKm}
-                      onChange={(e) =>
-                        setRiderProfile({ ...riderProfile, safetyMarginKm: parseInt(e.target.value, 10) || 0 })
-                      }
-                      className="df-input w-full px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
+                {/* Grelha de Motas na Garagem */}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {garageState.bikes.map((bike, idx) => {
+                    const metrics = calcBikeMetrics(bike);
+                    const isAssignedToTrip = selectedTripId && activeTripBike.id === bike.id;
+                    const isEditingThis = editingBikeId === bike.id;
+                    const titleLabel = `${bike.bikeBrand || ''} ${bike.bikeModel || ''}`.trim() || `Mota #${idx + 1}`;
+
+                    return (
+                      <div
+                        key={bike.id}
+                        onClick={() => setEditingBikeId(bike.id)}
+                        className="p-3.5 rounded-2xl border cursor-pointer transition space-y-2"
+                        style={{
+                          background: isAssignedToTrip ? 'rgba(16, 185, 129, 0.06)' : 'var(--surface)',
+                          borderColor: isAssignedToTrip
+                            ? 'var(--good)'
+                            : isEditingThis
+                            ? 'var(--accent-bright)'
+                            : 'var(--line)',
+                          borderWidth: isAssignedToTrip || isEditingThis ? '2px' : '1px',
+                        }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold truncate flex items-center gap-1.5">
+                              <span>🏍️</span>
+                              <span>{titleLabel}</span>
+                            </div>
+                            <div className="text-[11px] font-mono mt-0.5" style={{ color: 'var(--muted)' }}>
+                              {bike.plate ? `Matrícula: ${bike.plate} • ` : ''}
+                              Depósito {bike.tankCapacityLiters}L • {bike.avgConsumptionL100} L/100km
+                            </div>
+                          </div>
+                          {isAssignedToTrip && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
+                              style={{ background: 'rgba(16, 185, 129, 0.16)', color: 'var(--good)' }}
+                            >
+                              ✓ Nesta Viagem
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
+                          <span>
+                            ⛽ Ideal: <b style={{ color: 'var(--good)' }}>{metrics.idealRefuelKm} km</b>{' '}
+                            <span style={{ color: 'var(--muted)' }}>(Máx. {metrics.totalRangeKm} km)</span>
+                          </span>
+                          <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                            {selectedTripId && !isAssignedToTrip && (
+                              <button
+                                type="button"
+                                onClick={() => handleAssignBikeToCurrentTrip(bike.id)}
+                                className="df-input px-2 py-0.5 text-[10.5px] font-semibold hover:opacity-85"
+                                style={{ borderColor: 'var(--good)', color: 'var(--good)' }}
+                              >
+                                Usar nesta viagem
+                              </button>
+                            )}
+                            {garageState.bikes.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveBikeFromGarage(bike.id)}
+                                title="Remover mota da garagem"
+                                className="df-input px-1.5 py-0.5 text-[10.5px] hover:opacity-85"
+                                style={{ color: 'var(--red)' }}
+                              >
+                                🗑️
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
-                <div
-                  className="p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs"
-                  style={{ background: 'var(--surface-2)', borderColor: 'var(--line)' }}
-                >
-                  <div className="space-y-0.5">
-                    <div>
-                      Autonomia teórica total: <b>{totalBikeRangeKm} km</b> • Reserva declarada: <b>{riderProfile.reserveKm} km</b> • Margem extra: <b>{riderProfile.safetyMarginKm} km</b>
+                {/* Formulário de Edição da Mota Selecionada na Garagem */}
+                {(() => {
+                  const selectedEditBike =
+                    garageState.bikes.find((b) => b.id === editingBikeId) || garageState.bikes[0];
+                  if (!selectedEditBike) return null;
+                  const editMetrics = calcBikeMetrics(selectedEditBike);
+                  const editTitle =
+                    `${selectedEditBike.bikeBrand || ''} ${selectedEditBike.bikeModel || ''}`.trim() || 'Mota selecionada';
+
+                  return (
+                    <div
+                      className="p-4 rounded-2xl border space-y-3"
+                      style={{ background: 'var(--surface-2)', borderColor: 'var(--accent-bright)' }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-bold flex items-center gap-1.5">
+                          <span>🔧</span>
+                          <span>Ficha Técnica &amp; Autonomia: {editTitle}</span>
+                        </div>
+                        <span
+                          className="px-2.5 py-0.5 rounded-full text-[11px] font-bold border"
+                          style={{
+                            background: 'rgba(16, 185, 129, 0.12)',
+                            borderColor: 'var(--good)',
+                            color: 'var(--good)',
+                          }}
+                        >
+                          ⛽ Abastecer até aos {editMetrics.idealRefuelKm} km (Total: {editMetrics.totalRangeKm} km)
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Marca da Mota</label>
+                          <input
+                            type="text"
+                            placeholder="Ex.: BMW, Honda, Yamaha, Triumph..."
+                            value={selectedEditBike.bikeBrand}
+                            onChange={(e) =>
+                              handleUpdateGarageBike(selectedEditBike.id, { bikeBrand: e.target.value })
+                            }
+                            className="df-input w-full px-3 py-2 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Modelo / Cilindrada</label>
+                          <input
+                            type="text"
+                            placeholder="Ex.: NT1100 / R 1250 GS Adventure"
+                            value={selectedEditBike.bikeModel}
+                            onChange={(e) =>
+                              handleUpdateGarageBike(selectedEditBike.id, { bikeModel: e.target.value })
+                            }
+                            className="df-input w-full px-3 py-2 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Matrícula / Identificação (opcional)</label>
+                          <input
+                            type="text"
+                            placeholder="Ex.: AA-00-BB"
+                            value={selectedEditBike.plate || ''}
+                            onChange={(e) =>
+                              handleUpdateGarageBike(selectedEditBike.id, { plate: e.target.value.toUpperCase() })
+                            }
+                            className="df-input w-full px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Capacidade Depósito (L)</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="5"
+                            max="60"
+                            value={selectedEditBike.tankCapacityLiters}
+                            onChange={(e) =>
+                              handleUpdateGarageBike(selectedEditBike.id, {
+                                tankCapacityLiters: parseFloat(e.target.value) || 0,
+                              })
+                            }
+                            className="df-input w-full px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Consumo Médio (L/100 km)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="1.5"
+                            max="20"
+                            value={selectedEditBike.avgConsumptionL100}
+                            onChange={(e) =>
+                              handleUpdateGarageBike(selectedEditBike.id, {
+                                avgConsumptionL100: parseFloat(e.target.value) || 0,
+                              })
+                            }
+                            className="df-input w-full px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Km Possíveis na Reserva</label>
+                          <input
+                            type="number"
+                            step="5"
+                            min="0"
+                            max="200"
+                            value={selectedEditBike.reserveKm}
+                            onChange={(e) =>
+                              handleUpdateGarageBike(selectedEditBike.id, {
+                                reserveKm: parseInt(e.target.value, 10) || 0,
+                              })
+                            }
+                            className="df-input w-full px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Margem Extra Segurança (km)</label>
+                          <input
+                            type="number"
+                            step="5"
+                            min="0"
+                            max="150"
+                            value={selectedEditBike.safetyMarginKm}
+                            onChange={(e) =>
+                              handleUpdateGarageBike(selectedEditBike.id, {
+                                safetyMarginKm: parseInt(e.target.value, 10) || 0,
+                              })
+                            }
+                            className="df-input w-full px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+                        <div style={{ color: 'var(--muted)' }}>
+                          Sempre que um troço de etapa da viagem associada ultrapassar <b>{idealRefuelKm} km</b> sem paragem ⛽, o planeador emitirá alerta automático de abastecimento.
+                        </div>
+                        <button
+                          type="submit"
+                          className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm shrink-0"
+                          style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
+                        >
+                          💾 Guardar Garagem na Cloud
+                        </button>
+                      </div>
                     </div>
-                    <div style={{ color: 'var(--muted)' }}>
-                      Sempre que um troço de etapa ultrapassar <b>{idealRefuelKm} km</b> sem paragem ⛽, o planeador emitirá alerta e sugerirá postos de combustível nessa zona.
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm shrink-0"
-                    style={{ background: 'linear-gradient(135deg, #1E466E, #2B5B84)' }}
-                  >
-                    💾 Guardar Dados da Mota
-                  </button>
-                </div>
+                  );
+                })()}
               </form>
 
               <div className="df-card p-5 space-y-4">
