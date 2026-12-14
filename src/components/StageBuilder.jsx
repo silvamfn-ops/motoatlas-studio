@@ -463,6 +463,9 @@ export default function StageBuilder({
   const [showStageDetailsSection, setShowStageDetailsSection] = useState(true);
   const [showStageIntroQuickBox, setShowStageIntroQuickBox] = useState(false);
   const [showSavedListCard, setShowSavedListCard] = useState(true);
+  const stageCoverInputRef = useRef(null);
+  const [searchingStageCover, setSearchingStageCover] = useState(false);
+  const [stageCoverError, setStageCoverError] = useState(false);
   const [stageDepartureTime, setStageDepartureTime] = useState('08:30');
   const [legDurationsMinutes, setLegDurationsMinutes] = useState(null);
   const [routeAnnotations, setRouteAnnotations] = useState(null);
@@ -495,6 +498,7 @@ export default function StageBuilder({
     estimated_duration_minutes: 0,
     traffic_zbe_alerts: '',
     editorial_narrative: '',
+    hero_photo_url: '',
     road_type: 'motorcycle',
   });
 
@@ -3150,6 +3154,7 @@ export default function StageBuilder({
     clearPreviewStage();
     setLoadingEdit(true);
     setStatusMsg(null);
+    setStageCoverError(false);
     setSelectedWaypointId(null);
     setMapClickTarget('moto');
     setShowBuilderCard(true);
@@ -3183,6 +3188,7 @@ export default function StageBuilder({
         estimated_duration_minutes: stage.estimated_duration_minutes ?? 0,
         traffic_zbe_alerts: stage.traffic_zbe_alerts || '',
         editorial_narrative: stage.editorial_narrative || '',
+        hero_photo_url: stage.hero_photo_url || '',
         road_type: loadedRoadType,
       });
 
@@ -3275,6 +3281,7 @@ export default function StageBuilder({
     setFuelSearchError('');
     setAcknowledgedFuelKey('');
     setStatusMsg(null);
+    setStageCoverError(false);
 
     const sorted = [...savedStages].sort((a, b) => (a.day_number || 0) - (b.day_number || 0));
     const lastStage = sorted.length > 0 ? sorted[sorted.length - 1] : null;
@@ -3298,6 +3305,7 @@ export default function StageBuilder({
       estimated_duration_minutes: 0,
       traffic_zbe_alerts: '',
       editorial_narrative: '',
+      hero_photo_url: '',
       road_type: 'motorcycle',
     });
   }
@@ -3319,6 +3327,7 @@ export default function StageBuilder({
     setStageDepartureTime('08:30');
     setWaypoints([]);
     setStatusMsg(null);
+    setStageCoverError(false);
     setForm({
       day_number: resetDay && savedStages.length > 0 ? Math.max(...savedStages.map((s) => s.day_number)) + 1 : 1,
       stage_date: '',
@@ -3329,6 +3338,7 @@ export default function StageBuilder({
       estimated_duration_minutes: 0,
       traffic_zbe_alerts: '',
       editorial_narrative: '',
+      hero_photo_url: '',
       road_type: 'motorcycle',
     });
   }
@@ -3389,6 +3399,7 @@ export default function StageBuilder({
         base_route_geometry: !isWalk ? effectiveBase : null,
         traffic_zbe_alerts: form.traffic_zbe_alerts.trim() || null,
         editorial_narrative: (form.editorial_narrative || '').trim() || null,
+        hero_photo_url: (form.hero_photo_url || '').trim() || null,
         road_type: form.road_type || 'motorcycle',
       };
 
@@ -3514,6 +3525,8 @@ export default function StageBuilder({
         estimated_distance_km: 0,
         estimated_duration_minutes: 0,
         traffic_zbe_alerts: '',
+        editorial_narrative: '',
+        hero_photo_url: '',
         road_type: 'motorcycle',
       });
 
@@ -3531,6 +3544,61 @@ export default function StageBuilder({
       });
     } finally {
       setSaving(false);
+    }
+  }
+
+  function handleStageCoverUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 1200;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.82);
+        setStageCoverError(false);
+        setForm((prev) => ({ ...prev, hero_photo_url: compressed }));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
+
+  async function handleAutoFetchStageCover() {
+    const query = (form.destination_name || form.title || form.origin_name || '').trim();
+    if (!query) {
+      alert('Indica primeiro o destino ou título da etapa para procurar uma foto de capa.');
+      return;
+    }
+    setSearchingStageCover(true);
+    setStageCoverError(false);
+    try {
+      const searchUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+        query
+      )}&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url&iiurlwidth=1200&format=json&origin=*`;
+      const res = await fetch(searchUrl);
+      const data = await res.json();
+      const pages = Object.values(data?.query?.pages || {});
+      const valid = pages.find((p) => {
+        const u = p?.imageinfo?.[0]?.thumburl || '';
+        return /\.(jpe?g|png|webp)$/i.test(u) && !/map|plan|diagram|logo|flag|coat_of_arms/i.test(u);
+      });
+      if (valid) {
+        setForm((prev) => ({ ...prev, hero_photo_url: valid.imageinfo[0].thumburl }));
+      } else {
+        alert('Não foi encontrada fotografia automática na Wikimedia para este destino. Podes colar um URL ou carregar uma foto local.');
+      }
+    } catch {
+      alert('Erro ao pesquisar imagem na Wikimedia.');
+    } finally {
+      setSearchingStageCover(false);
     }
   }
 
@@ -4023,6 +4091,100 @@ export default function StageBuilder({
                         onChange={(e) => setForm({ ...form, editorial_narrative: e.target.value })}
                         className="df-input w-full px-2.5 py-1.5 text-xs leading-relaxed"
                       />
+                    </div>
+
+                    {/* Capa Visual da Etapa (Sincronizada com MotoAtlas Road & Roteiro) */}
+                    <div className="pt-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <label className="text-[11px] font-semibold flex items-center gap-1">
+                          <span>🖼️</span>
+                          <span>Imagem de Capa da Etapa</span>
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={searchingStageCover}
+                            onClick={handleAutoFetchStageCover}
+                            className="df-input px-2 py-0.5 text-[11px] font-semibold hover:opacity-90"
+                            title="Sugerir fotografia do destino via Wikimedia Commons"
+                          >
+                            {searchingStageCover ? '⏳ A procurar...' : '✨ Sugerir Foto'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => stageCoverInputRef.current?.click()}
+                            className="df-input px-2 py-0.5 text-[11px] font-semibold hover:opacity-90"
+                            title="Carregar fotografia do computador"
+                          >
+                            📁 Carregar
+                          </button>
+                          {form.hero_photo_url && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setForm({ ...form, hero_photo_url: '' });
+                                setStageCoverError(false);
+                              }}
+                              className="df-input px-1.5 py-0.5 text-[11px] font-bold"
+                              style={{ color: 'var(--red)' }}
+                              title="Remover imagem de capa"
+                            >
+                              ✕
+                            </button>
+                          )}
+                          <input
+                            ref={stageCoverInputRef}
+                            type="file"
+                            accept="image/*"
+                            onChange={handleStageCoverUpload}
+                            className="hidden"
+                          />
+                        </div>
+                      </div>
+
+                      <input
+                        type="text"
+                        placeholder="URL da imagem de capa (ex.: Mesquita de Córdoba, Ronda...) ou carrega ficheiro"
+                        value={form.hero_photo_url}
+                        onChange={(e) => {
+                          setStageCoverError(false);
+                          setForm({ ...form, hero_photo_url: e.target.value });
+                        }}
+                        className="df-input w-full px-2.5 py-1.5 text-xs"
+                      />
+
+                      {form.hero_photo_url && !stageCoverError && (
+                        <div
+                          className="relative h-36 rounded-xl overflow-hidden border"
+                          style={{ borderColor: 'var(--line)' }}
+                        >
+                          <img
+                            src={form.hero_photo_url}
+                            alt={form.title || `Dia ${form.day_number}`}
+                            onError={() => setStageCoverError(true)}
+                            className="w-full h-full object-cover block"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
+                          <span
+                            className="absolute top-2 left-2 px-2.5 py-0.5 rounded-full text-[10.5px] font-extrabold tracking-wider uppercase shadow"
+                            style={{
+                              backgroundColor: '#12263d',
+                              color: '#f5b942',
+                              border: '1px solid rgba(245, 185, 66, 0.5)',
+                            }}
+                          >
+                            Dia {form.day_number}
+                          </span>
+                          <div className="absolute bottom-2 left-2.5 right-2.5 text-white font-bold text-xs truncate">
+                            {form.title || `${form.origin_name || 'Partida'} → ${form.destination_name || 'Destino'}`}
+                          </div>
+                        </div>
+                      )}
+                      {stageCoverError && (
+                        <p className="text-[11px] m-0" style={{ color: 'var(--red)' }}>
+                          ⚠️ Não foi possível pré-visualizar este link. Tenta "Sugerir Foto" ou carrega uma imagem local.
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -5673,11 +5835,16 @@ export default function StageBuilder({
               Ainda não existem etapas guardadas nesta viagem.
             </p>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {savedStages.map((st, idx) => {
                 const isBeingEdited = editingStageId === st.id;
                 const isBeingPreviewed = previewStage?.id === st.id && !editingStageId;
                 const stageColor = MULTI_STAGE_PALETTE[idx % MULTI_STAGE_PALETTE.length];
+                const isWalk =
+                  st.road_type === 'walking' ||
+                  (Number(st.estimated_distance_km) === 0 && (!Array.isArray(st.route_geometry) || st.route_geometry.length === 0));
+                const hasCover = Boolean((st.hero_photo_url || '').trim());
+
                 return (
                   <div
                     key={st.id}
@@ -5687,65 +5854,135 @@ export default function StageBuilder({
                         ? 'Clica para fechar a pré-visualização no mapa'
                         : 'Clica para pré-visualizar o percurso desta etapa no mapa'
                     }
-                    className="df-input p-3.5 flex justify-between items-center text-xs transition cursor-pointer hover:opacity-95"
+                    className="df-input rounded-2xl overflow-hidden flex flex-col justify-between text-xs transition-all cursor-pointer hover:shadow-lg group"
                     style={
                       isBeingEdited || isBeingPreviewed
                         ? {
-                            borderColor: 'var(--accent-bright)',
+                            borderColor: '#f5b942',
                             borderWidth: '2px',
-                            boxShadow: isBeingPreviewed ? '0 0 0 2px rgba(107, 165, 216, 0.22)' : undefined,
+                            boxShadow: isBeingPreviewed ? '0 0 0 3px rgba(245, 185, 66, 0.22)' : undefined,
                           }
                         : undefined
                     }
                   >
-                    <div className="pr-2 min-w-0">
-                      <div className="flex items-center gap-1.5 font-bold" style={{ color: 'var(--accent-bright)' }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            width: '9px',
-                            height: '9px',
-                            borderRadius: '99px',
-                            background: stageColor,
-                          }}
-                        />
-                        <span>
-                          {st.road_type === 'walking' || Number(st.estimated_distance_km) === 0
-                            ? `Dia ${st.day_number} • 🥾 Dia a Pé`
-                            : `Dia ${st.day_number} • ${st.estimated_distance_km} km${
-                                Number(st.estimated_duration_minutes) > 0
-                                  ? ` • ${formatMinutesToHoursAndMinutes(st.estimated_duration_minutes)}`
-                                  : ''
-                              }`}
-                        </span>
-                        {isBeingPreviewed && (
-                          <span
-                            className="px-1.5 py-0.5 rounded text-[10px] font-bold"
-                            style={{ background: 'rgba(107, 165, 216, 0.2)', color: 'var(--accent-bright)' }}
+                    <div>
+                      {/* Imagem de Capa no Topo (Estética Editorial) */}
+                      <div className="relative h-36 w-full overflow-hidden bg-slate-900">
+                        {hasCover ? (
+                          <img
+                            src={st.hero_photo_url}
+                            alt={st.title}
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="w-full h-full object-cover block transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div
+                            className="w-full h-full flex flex-col items-center justify-center gap-1"
+                            style={{
+                              background: 'linear-gradient(135deg, #12263d 0%, #1e3a5f 60%, #2b5b84 100%)',
+                              color: '#cbd5e1',
+                            }}
                           >
-                            👁️ No mapa
+                            <span className="text-2xl opacity-85">{isWalk ? '🥾' : '🏍️'}</span>
+                            <span className="text-[11px] font-medium opacity-70">Sem capa definida</span>
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent pointer-events-none" />
+
+                        {/* Badge Dourado/Escuro do Número do Dia */}
+                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                          <span
+                            className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold tracking-wider uppercase shadow-md inline-flex items-center gap-1.5"
+                            style={{
+                              backgroundColor: '#12263d',
+                              color: '#f5b942',
+                              border: '1px solid rgba(245, 185, 66, 0.55)',
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                width: '7px',
+                                height: '7px',
+                                borderRadius: '99px',
+                                background: stageColor,
+                              }}
+                            />
+                            Dia {st.day_number}
+                          </span>
+                          {isBeingPreviewed && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[10px] font-bold shadow"
+                              style={{ backgroundColor: '#1E466E', color: '#ffffff' }}
+                            >
+                              👁️ No mapa
+                            </span>
+                          )}
+                        </div>
+
+                        {st.stage_date && (
+                          <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-black/60 text-white backdrop-blur-sm">
+                            {st.stage_date}
                           </span>
                         )}
+
+                        <div className="absolute bottom-2.5 left-3 right-3">
+                          <h4 className="text-white font-bold text-sm leading-snug truncate m-0 drop-shadow">
+                            {st.title}
+                          </h4>
+                        </div>
                       </div>
-                      <div className="font-semibold text-sm truncate mt-0.5">{st.title}</div>
-                      <div className="truncate mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--muted)' }}>
-                        <span className="truncate">
-                          {st.road_type === 'walking' || st.origin_name === st.destination_name
-                            ? `📍 ${st.origin_name}`
-                            : `${st.origin_name} → ${st.destination_name}`}
-                        </span>
-                        {st.editorial_narrative && (
-                          <span
-                            title="Esta etapa já tem texto introdutório redigido"
-                            className="shrink-0 text-[10px] px-1.5 py-0.2 rounded font-semibold"
-                            style={{ background: 'rgba(16,185,129,0.12)', color: 'var(--good)' }}
-                          >
-                            📝 Intro
+
+                      {/* Resumo Limpo Abaixo */}
+                      <div className="p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold truncate" style={{ color: 'var(--text)' }}>
+                            {isWalk || st.origin_name === st.destination_name
+                              ? `📍 ${st.origin_name}`
+                              : `${st.origin_name} → ${st.destination_name}`}
                           </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold" style={{ color: 'var(--accent-bright)' }}>
+                          {isWalk ? (
+                            <span>🥾 Dia a Pé / Exploração Urbana</span>
+                          ) : (
+                            <>
+                              <span>🛣️ {st.estimated_distance_km} km</span>
+                              {Number(st.estimated_duration_minutes) > 0 && (
+                                <span>• ⏱️ {formatMinutesToHoursAndMinutes(st.estimated_duration_minutes)}</span>
+                              )}
+                            </>
+                          )}
+                          {st.editorial_narrative && (
+                            <span
+                              title="Esta etapa já tem texto introdutório redigido"
+                              className="text-[10px] px-1.5 py-0.2 rounded font-semibold"
+                              style={{ background: 'rgba(16,185,129,0.14)', color: 'var(--good)' }}
+                            >
+                              📝 Intro
+                            </span>
+                          )}
+                        </div>
+
+                        {st.editorial_narrative && (
+                          <p
+                            className="text-[11px] leading-relaxed m-0 line-clamp-2"
+                            style={{ color: 'var(--muted)' }}
+                          >
+                            {st.editorial_narrative}
+                          </p>
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+
+                    {/* Barra de Ações */}
+                    <div
+                      className="px-3.5 py-2.5 flex items-center justify-end gap-1.5 border-t"
+                      style={{ borderColor: 'var(--line)', background: 'var(--surface-2)' }}
+                    >
                       <button
                         type="button"
                         disabled={printingStageId === st.id}
@@ -5754,7 +5991,7 @@ export default function StageBuilder({
                           handlePrintStagePdf(st);
                         }}
                         title="Imprimir / Guardar PDF do Plano do Dia desta etapa"
-                        className="df-input px-2 py-1.5 rounded-lg font-semibold transition flex items-center gap-1 hover:opacity-90"
+                        className="df-input px-2 py-1 rounded-lg font-semibold transition flex items-center gap-1 hover:opacity-90"
                       >
                         <span>{printingStageId === st.id ? '⏳' : '📄'}</span>
                         <span>PDF</span>
@@ -5766,7 +6003,7 @@ export default function StageBuilder({
                           e.stopPropagation();
                           handleEditStage(st);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg font-semibold text-white transition"
+                        className="px-2.5 py-1 rounded-lg font-semibold text-white transition hover:opacity-95"
                         style={{ background: 'var(--accent)' }}
                       >
                         ✎ Editar
@@ -5778,15 +6015,14 @@ export default function StageBuilder({
                           handleDeleteStage(st);
                         }}
                         title="Remover etapa"
-                        className="p-1.5 font-bold"
+                        className="p-1 font-bold hover:opacity-80"
                         style={{ color: 'var(--red)' }}
                       >
                         🗑️
                       </button>
                     </div>
                   </div>
-                );
-              })}
+                );              })}
             </div>
           )
         )}
