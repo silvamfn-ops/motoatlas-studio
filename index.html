@@ -1,20 +1,148 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="pt-PT">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#241738" id="metaThemeColor" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="MotoAtlas Studio" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="icon" type="image/png" href="./icon-192.png" />
-    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <link rel="manifest" href="./manifest.json" />
-    <title>MotoAtlas Studio — Planeamento de Viagens</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
-  </body>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MotoAtlas Studio — Planeamento de Viagens</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="studio-layout.css" />
+</head>
+<body class="studio-shell">
+  <!-- Barra Superior Compacta -->
+  <header class="studio-topbar">
+    <div class="brand-group">
+      <div class="brand-logo">M</div>
+      <div class="brand-title">
+        <strong>MotoAtlas</strong> <span>Studio</span>
+      </div>
+      <nav class="main-tabs" aria-label="Secções do Studio">
+        <button class="tab-btn active" data-tab="etapas">Etapas &amp; Mapa</button>
+        <button class="tab-btn" data-tab="fichas">Fichas IA</button>
+        <button class="tab-btn" data-tab="cafes">Cafés &amp; Hotéis</button>
+        <button class="tab-btn" data-tab="orcamento">Orçamento</button>
+      </nav>
+    </div>
+
+    <div class="trip-meta-bar">
+      <div class="trip-selector">
+        <span class="trip-name">Andaluzia 2027</span>
+        <span class="badge-mode">Detalhado</span>
+      </div>
+      <div class="kpi-strip" aria-label="Resumo da Viagem">
+        <div class="kpi-pill">
+          <span class="kpi-label">Distância</span>
+          <strong id="kpi-dist">1640.9 km</strong>
+        </div>
+        <div class="kpi-pill">
+          <span class="kpi-label">Etapas</span>
+          <strong id="kpi-stages">7 dias</strong>
+        </div>
+        <div class="kpi-pill">
+          <span class="kpi-label">Fichas</span>
+          <strong>2</strong>
+        </div>
+        <div class="kpi-pill">
+          <span class="kpi-label">Paragens</span>
+          <strong>2</strong>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="btn btn-primary btn-sm" id="btn-new-stage">+ Nova Etapa</button>
+        <button class="btn btn-outline btn-sm">Exportar GPX</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Área Principal Split-Screen (100% da altura restante) -->
+  <main class="studio-workspace">
+    <!-- Painel Lateral Esquerdo (Etapas + Editor Contextual + Gaveta Retrátil) -->
+    <aside class="studio-sidebar" id="studio-sidebar">
+      
+      <!-- MODO 1: Lista Geral de Etapas (Panorama) -->
+      <section class="sidebar-view" id="view-stage-list">
+        <div class="panel-header">
+          <h2>Etapas Guardadas <span class="count-badge" id="stage-count">3</span></h2>
+          <span class="hint-text">Clica para editar</span>
+        </div>
+        <div class="stage-cards-scroll" id="stage-list-container">
+          <!-- Renderizado dinamicamente via JS -->
+        </div>
+      </section>
+
+      <!-- MODO 2: Editor da Etapa Ativa + Aba Retrátil para Outras Etapas -->
+      <section class="sidebar-view hidden" id="view-stage-editor">
+        <div class="editor-header">
+          <div class="editor-title-row">
+            <button class="btn-icon" id="btn-close-editor" title="Voltar à lista de etapas">←</button>
+            <h2 id="editor-stage-heading">Editar Etapa — Dia 1</h2>
+          </div>
+          <button class="btn btn-success btn-xs" id="btn-save-stage">Guardar</button>
+        </div>
+
+        <!-- Corpo com Scroll Interno do Editor -->
+        <div class="editor-scroll-body">
+          <div class="form-group">
+            <label for="input-stage-title">Título da Etapa</label>
+            <input type="text" id="input-stage-title" class="form-control" />
+          </div>
+
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="input-stage-dist">Distância (km)</label>
+              <input type="number" id="input-stage-dist" class="form-control" step="0.1" />
+            </div>
+            <div class="form-group">
+              <label for="input-stage-time">Tempo Estimado</label>
+              <input type="text" id="input-stage-time" class="form-control" />
+            </div>
+          </div>
+
+          <div class="alert-box warning" id="autonomy-alert">
+            <strong>Alerta de Autonomia:</strong> Troço de 311.5 km sem abastecimento (máx. configurado: 300 km).
+          </div>
+
+          <div class="form-group">
+            <label for="input-stage-notes">Notas &amp; Roadbook</label>
+            <textarea id="input-stage-notes" class="form-control" rows="3"></textarea>
+          </div>
+
+          <div class="waypoints-section">
+            <div class="waypoints-header">
+              <span>Pontos de Passagem (Waypoints)</span>
+              <button class="btn btn-outline btn-xs" id="btn-add-wp">+ Ponto</button>
+            </div>
+            <ul class="waypoints-list" id="editor-waypoints-list">
+              <!-- Waypoints dinâmicos -->
+            </ul>
+          </div>
+        </div>
+
+        <!-- Aba Retrátil (Accordion) na base do painel para rentabilizar espaço -->
+        <div class="other-stages-drawer collapsed" id="other-stages-drawer">
+          <button class="drawer-toggle" id="btn-toggle-drawer" aria-expanded="false">
+            <span>Outras Etapas (<span id="other-stages-count">2</span>)</span>
+            <span class="chevron">▲</span>
+          </button>
+          <div class="drawer-content" id="drawer-other-stages-list">
+            <!-- Mini-cartões das outras etapas para troca rápida -->
+          </div>
+        </div>
+      </section>
+
+    </aside>
+
+    <!-- Painel Direito: Mapa Interativo a 100% da Altura -->
+    <section class="studio-map-area">
+      <div class="map-floating-controls">
+        <button class="map-chip active" id="btn-filter-all">Todas as Etapas</button>
+        <button class="map-chip" id="btn-filter-active" disabled>Focar Etapa em Edição</button>
+        <button class="map-chip" id="btn-fit-bounds">Centrar Mapa</button>
+      </div>
+      <div id="map"></div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="studio-app.js"></script>
+</body>
 </html>
